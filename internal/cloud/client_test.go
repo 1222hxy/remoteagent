@@ -55,6 +55,21 @@ func TestRejectRedirect(t *testing.T) {
 	}
 }
 
+func TestLatencyWithinClockTick(t *testing.T) {
+	var c Client
+	if c.Latency() != 0 {
+		t.Fatal("unexpected sample before first pong")
+	}
+	c.recordLatency(0)
+	if c.Latency() != time.Nanosecond {
+		t.Fatal("a successful ping must be distinguishable from no sample")
+	}
+	c.recordLatency(12 * time.Millisecond)
+	if c.Latency() != 12*time.Millisecond {
+		t.Fatal("measured duration changed")
+	}
+}
+
 func TestRetryAndBoundCalls(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()

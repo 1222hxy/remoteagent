@@ -38,6 +38,12 @@ type Client struct {
 // disconnected or awaiting the first pong on a new socket.
 func (c *Client) Latency() time.Duration { return time.Duration(c.rtt.Load()) }
 
+func (c *Client) recordLatency(elapsed time.Duration) {
+	// A local pong may arrive within the same clock tick. Reserve zero
+	// for disconnected sockets and connections that have no sample yet.
+	c.rtt.Store(int64(max(time.Nanosecond, elapsed)))
+}
+
 func New(base, name, token string) (*Client, error) {
 	if base == "" || !config.ValidName(name) {
 		return nil, errors.New("请同时指定 --mcp HTTPS 入口和 --name 设备别名（1 到 63 个字母、数字、点、下划线或短横线，以字母或数字开头）")
@@ -138,7 +144,7 @@ func (c *Client) serve(parent context.Context, ws *websocket.Conn, handle Handle
 				cancel()
 				return
 			}
-			c.rtt.Store(int64(time.Since(start)))
+			c.recordLatency(time.Since(start))
 			select {
 			case <-ctx.Done():
 				return
