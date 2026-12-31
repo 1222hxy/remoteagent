@@ -12,10 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"time"
-
-	"github.com/coder/websocket"
 
 	"remoteagent/internal/config"
 	"remoteagent/internal/identity"
@@ -25,6 +22,7 @@ import (
 type Client struct {
 	route  config.Route
 	client *http.Client
+	ep     *endpoint
 }
 
 func noRedirect(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
@@ -36,37 +34,36 @@ func NewClient(k *identity.Key, pin string, r config.Route) (*Client, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
+	if len(r.Legs()) != 1 {
+		return nil, errors.New("请为每条实际线路单独建立客户端")
+	}
+	var ep *endpoint
+	var setup error
+	if r.Relay != "" {
+		ep, setup = newEndpoint(r, pin, k.ID, os.Getenv(r.TokenEnv), false)
+	}
 	t := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			if r.Kind == "lan" || r.Kind == "ssh" {
-				return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", r.Address)
+			if setup != nil {
+				return nil, setup
 			}
-			token := os.Getenv(r.TokenEnv)
-			if len(token) < 32 {
-				return nil, fmt.Errorf("环境变量 %s 缺少有效中转令牌", r.TokenEnv)
+			if ep != nil {
+				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				return ep.connect(ctx)
 			}
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			if r.Kind == "webapi" {
-				return dialHTTP(ctx, r.Address, token)
+			if _, ok := config.SSHAlias(r.Address); r.Kind == "ssh" && ok {
+				return sshService(ctx, r.Address, false)
 			}
-			// Dial accepts HTTP(S) URLs directly and normalizes the scheme.
-			url := strings.TrimRight(r.Address, "/") + "/v1/ws"
-			ws, _, e := websocket.Dial(ctx, url, &websocket.DialOptions{
-				HTTPClient: &http.Client{CheckRedirect: noRedirect}, HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}},
-			})
-			if e != nil {
-				return nil, e
-			}
-			return websocket.NetConn(context.Background(), ws, websocket.MessageBinary), nil
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", r.Address)
 		},
 		DisableCompression: true, TLSClientConfig: k.ClientTLS(pin),
 		MaxIdleConnsPerHost: 4, MaxConnsPerHost: 12, IdleConnTimeout: 60 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second, MaxResponseHeaderBytes: 8192,
 	}
-	return &Client{r, &http.Client{Transport: t, CheckRedirect: noRedirect}}, nil
+	return &Client{route: r, client: &http.Client{Transport: t, CheckRedirect: noRedirect}, ep: ep}, nil
 }
-func (c *Client) Close() { c.client.CloseIdleConnections() }
+func (c *Client) Close() { c.client.CloseIdleConnections(); c.ep.closeIdle() }
 
 func (c *Client) Call(ctx context.Context, q p.Request) (p.Response, error) {
 	q.Version = p.Version
@@ -97,5 +94,9 @@ func (c *Client) Call(ctx context.Context, q p.Request) (p.Response, error) {
 		return p.Response{}, errors.New("目标端响应不完整或协议版本不兼容")
 	}
 	result.Route = c.route.Kind
+	result.Mode = "direct"
+	if c.route.Relay != "" {
+		result.Mode = "relay"
+	}
 	return result, nil
 }

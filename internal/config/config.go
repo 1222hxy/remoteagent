@@ -21,11 +21,10 @@ import (
 )
 
 type Host struct {
-	Version      int    `json:"version"`
-	Listen       string `json:"listen"`
-	Advertise    bool   `json:"advertise"`
-	BridgeListen string `json:"bridge_listen,omitempty"`
-	Sessions     struct {
+	Version   int    `json:"version"`
+	Listen    string `json:"listen"`
+	Advertise bool   `json:"advertise"`
+	Sessions  struct {
 		Buffer int    `json:"output_buffer_bytes"`
 		Idle   string `json:"detached_idle_timeout"`
 		Retain string `json:"finished_retention"`
@@ -149,12 +148,6 @@ func (h Host) Limits() (session.Limits, error) {
 	if _, portErr := strconv.ParseUint(port, 10, 16); err != nil || portErr != nil || strings.ContainsAny(host, "/?#@ \t\r\n") {
 		return l, fmt.Errorf("listen 需为 host:port，端口应为 0 到 65535 的数字")
 	}
-	if h.BridgeListen != "" {
-		ip, port, err := net.SplitHostPort(h.BridgeListen)
-		if _, portErr := strconv.ParseUint(port, 10, 16); err != nil || portErr != nil || !net.ParseIP(ip).IsLoopback() {
-			return l, fmt.Errorf("bridge_listen 只能绑定本机回环 IP 和有效端口")
-		}
-	}
 	if l.Idle, err = duration(h.Sessions.Idle, 7*24*time.Hour); err != nil {
 		return l, err
 	}
@@ -164,11 +157,11 @@ func (h Host) Limits() (session.Limits, error) {
 	return l, nil
 }
 
-// A user-managed SSH local forward is an endpoint. We never weaken the
-// user's SSH configuration or run a shell based on a discovered address.
+// A route may include a direct peer, a shared rendezvous, or both.
 type Route struct {
 	Kind     string `json:"kind"`
-	Address  string `json:"address"`
+	Address  string `json:"address,omitempty"`
+	Relay    string `json:"relay,omitempty"`
 	TokenEnv string `json:"token_env,omitempty"`
 }
 type Device struct {
@@ -181,37 +174,72 @@ type Device struct {
 var nameRE = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
 var envRE = regexp.MustCompile("^RA_[A-Z0-9_]+$")
 
+func (r Route) Legs() []Route {
+	var paths []Route
+	if r.Address != "" {
+		paths = append(paths, Route{Kind: r.Kind, Address: r.Address})
+	}
+	if r.Relay != "" {
+		paths = append(paths, Route{Kind: r.Kind, Relay: r.Relay, TokenEnv: r.TokenEnv})
+	}
+	return paths
+}
+
+// SSH uses a local, explicitly configured OpenSSH host alias. No credentials,
+// command strings or remote service ports are accepted in the alias.
+func SSHAlias(address string) (string, bool) {
+	alias, ok := strings.CutPrefix(address, "ssh://")
+	return alias, ok && nameRE.MatchString(alias)
+}
+
 func (r Route) Validate() error {
-	switch r.Kind {
-	case "lan", "ssh":
-		host, port, err := net.SplitHostPort(r.Address)
-		n, e := strconv.Atoi(port)
-		if err != nil || e != nil || n < 1 || n > 65535 || host == "" || strings.ContainsAny(host, "/?#@ \t\r\n") || r.TokenEnv != "" {
-			return fmt.Errorf("直连通道需要 host:port")
-		}
-		if r.Kind == "ssh" && !net.ParseIP(host).IsLoopback() {
-			return fmt.Errorf("SSH 通道须指向本机已授权的端口转发，如 127.0.0.1:10842")
-		}
-	case "webapi", "workers":
-		u, err := url.Parse(r.Address)
-		if err != nil || u.User != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") ||
-			strings.ContainsAny(r.Address, "?#") || (u.EscapedPath() != "" && u.EscapedPath() != "/") ||
-			(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
-			return fmt.Errorf("中转地址应为 HTTPS 源站，HTTP 仅限回环测试")
-		}
-		if port := u.Port(); port != "" {
-			if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-				return fmt.Errorf("中转端口应为 1 到 65535 的数字")
-			}
-		}
-		if !envRE.MatchString(r.TokenEnv) {
-			return fmt.Errorf("请指定 RA_ 开头的中转令牌环境变量名")
-		}
-	default:
+	if !slices.Contains(Kinds, r.Kind) {
 		return fmt.Errorf("不支持的通道 %q", r.Kind)
+	}
+	if r.Address == "" && r.Relay == "" {
+		return fmt.Errorf("请指定直连地址 --address 或双方共用的 --relay")
+	}
+	if r.Address != "" {
+		host, port, err := net.SplitHostPort(r.Address)
+		n, e := strconv.ParseUint(port, 10, 16)
+		if r.Kind == "ssh" {
+			_, alias := SSHAlias(r.Address)
+			if !alias && (err != nil || e != nil || n == 0 || !net.ParseIP(host).IsLoopback()) {
+				return fmt.Errorf("SSH 直连需要 ssh://别名或已授权的本地回环转发端口")
+			}
+		} else if err != nil || e != nil || n == 0 || host == "" || strings.ContainsAny(host, "/?#@ \t\r\n") {
+			return fmt.Errorf("直连地址应为 host:port，中转入口请使用 --relay")
+		}
+	}
+	if r.Relay == "" {
+		if r.TokenEnv != "" {
+			return fmt.Errorf("--token-env 只能和 --relay 一起使用")
+		}
+		return nil
+	}
+	if !envRE.MatchString(r.TokenEnv) {
+		return fmt.Errorf("请指定 RA_ 开头的中转令牌环境变量名")
+	}
+	if r.Kind == "ssh" {
+		if _, ok := SSHAlias(r.Relay); !ok {
+			return fmt.Errorf("SSH 中转地址应为 ssh://别名")
+		}
+		return nil
+	}
+	u, err := url.Parse(r.Relay)
+	if err != nil || u.User != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") ||
+		strings.ContainsAny(r.Relay, "?#") || (u.EscapedPath() != "" && u.EscapedPath() != "/") ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && r.Kind != "workers" && net.ParseIP(u.Hostname()).IsLoopback())) {
+		return fmt.Errorf("中转入口使用 HTTPS 地址，HTTP 仅限 Web API 回环测试")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return fmt.Errorf("中转端口应为 1 到 65535 的数字")
+		}
 	}
 	return nil
 }
+
 func (d Device) Validate() error {
 	if !nameRE.MatchString(d.Name) || !identity.ValidID(d.Pin) || len(d.Routes) == 0 {
 		return fmt.Errorf("无效的设备别名、身份指纹或空通道")

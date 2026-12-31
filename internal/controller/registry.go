@@ -4,7 +4,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,7 +19,6 @@ import (
 	p "remoteagent/internal/protocol"
 	"remoteagent/internal/routing"
 	"remoteagent/internal/store"
-	"remoteagent/internal/transport"
 )
 
 type device struct {
@@ -37,7 +35,7 @@ type Manager struct {
 	dir            string
 	cfgFile        string
 	mu             sync.Mutex
-	adding         sync.Mutex
+	adding         map[string]string // Aliases and pins reserved during pairing.
 	devices        map[string]*device
 	history        journal
 	discovered     []discovery.Candidate
@@ -55,7 +53,7 @@ func New(dir, file string, cfg config.Controller, cancel context.CancelFunc) (*M
 	if e != nil {
 		return nil, e
 	}
-	m := &Manager{key: key, dir: dir, cfg: cfg, cfgFile: file, devices: make(map[string]*device), lastUsed: time.Now(), started: time.Now(), resident: cfg.Manager.Mode == "resident", shutdown: cancel}
+	m := &Manager{key: key, dir: dir, cfg: cfg, cfgFile: file, devices: make(map[string]*device), adding: make(map[string]string), lastUsed: time.Now(), started: time.Now(), resident: cfg.Manager.Mode == "resident", shutdown: cancel}
 	var list []config.Device
 	if e := store.Load(filepath.Join(dir, "devices.json"), &list); e != nil && !os.IsNotExist(e) {
 		return nil, e
@@ -83,6 +81,11 @@ func (m *Manager) available(d config.Device) error {
 	if _, ok := m.devices[d.Name]; ok {
 		return fmt.Errorf("别名 %s 已存在", d.Name)
 	}
+	for name, pin := range m.adding {
+		if name == d.Name || pin == d.Pin {
+			return fmt.Errorf("设备或别名正在登记中")
+		}
+	}
 	for name, dev := range m.devices {
 		if dev.cfg.Pin == d.Pin {
 			return fmt.Errorf("设备已登记为 %s，请用 route set 添加通道", name)
@@ -100,8 +103,8 @@ func (m *Manager) list() []config.Device {
 	return ds
 }
 
-// update requires m.mu. Save the new registry before retiring a live client.
-func (m *Manager) update(name string, d *device) error {
+// update requires m.mu. The caller closes the displaced router after unlocking.
+func (m *Manager) update(name string, d *device) (*device, error) {
 	prev := m.devices[name]
 	if d == nil {
 		delete(m.devices, name)
@@ -114,15 +117,9 @@ func (m *Manager) update(name string, d *device) error {
 		} else {
 			m.devices[name] = prev
 		}
-		if d != nil {
-			d.router.Close()
-		}
-		return e
+		return d, e
 	}
-	if prev != nil {
-		prev.router.Close()
-	}
-	return nil
+	return prev, nil
 }
 
 func (m *Manager) add(ctx context.Context, q control.Command) p.Response {
@@ -136,47 +133,52 @@ func (m *Manager) add(ctx context.Context, q control.Command) p.Response {
 		d.Pin = fp
 		code = secret
 	}
-	// Serialize new aliases without blocking a running terminal while a
-	// different device is offline. Other registry changes never add a pin.
-	m.adding.Lock()
-	defer m.adding.Unlock()
+	// Reserve only this alias and pin, never a network-wide pairing lock.
 	m.mu.Lock()
-	err := m.available(d)
-	m.mu.Unlock()
-	if err != nil {
+	if err := m.available(d); err != nil {
+		m.mu.Unlock()
 		return p.Fail(p.Invalid, "%v", err)
 	}
+	m.adding[d.Name] = d.Pin
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.adding, d.Name)
+		m.mu.Unlock()
+	}()
 	router, e := routing.New(m.cfg, d, m.key)
 	if e != nil {
 		return p.Fail(p.Invalid, "%v", e)
 	}
+	out := p.OK(d)
 	if code != "" {
-		cl, e := transport.NewClient(m.key, d.Pin, q.Route)
-		if e != nil {
-			return p.Fail(p.Invalid, "%v", e)
-		}
-		defer cl.Close()
-		res, e := cl.Call(ctx, p.Request{Op: "pair", Code: code})
-		if e != nil {
-			if errors.Is(e, identity.ErrIdentity) {
-				return p.Fail(p.Denied, "拒绝向指纹不匹配的目标机发送配对码")
-			}
-			return p.Fail(p.Unreachable, "配对回执未收到。请在目标机上执行 ra-host peers 核对后再试。")
-		}
+		res := router.Pair(ctx, code)
 		if res.Error != nil {
+			router.Close()
 			return res
 		}
+		out.Route, out.Mode = res.Route, res.Mode
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if e := m.update(d.Name, &device{cfg: d, router: router}); e != nil {
+	displaced, e := m.update(d.Name, &device{cfg: d, router: router})
+	m.mu.Unlock()
+	if displaced != nil {
+		displaced.router.Close()
+	}
+	if e != nil {
 		return p.Fail(p.Failure, "保存失败，请先在目标机核对授权：%v", e)
 	}
-	return p.OK(d)
+	return out
 }
 func (m *Manager) modify(q control.Command) p.Response {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	var displaced *device
+	defer func() {
+		m.mu.Unlock()
+		if displaced != nil {
+			displaced.router.Close()
+		}
+	}()
 	old := m.devices[q.Device]
 	if old == nil {
 		return p.Fail(p.Missing, "设备未登记")
@@ -185,7 +187,8 @@ func (m *Manager) modify(q control.Command) p.Response {
 	d.Routes = slices.Clone(d.Routes)
 	switch q.Action {
 	case "remove":
-		if err := m.update(d.Name, nil); err != nil {
+		var err error
+		if displaced, err = m.update(d.Name, nil); err != nil {
 			return p.Fail(p.Failure, "%v", err)
 		}
 		return p.OK("已移除本地记录。要撤销授权，请在目标机执行 ra-host revoke。")
@@ -201,7 +204,7 @@ func (m *Manager) modify(q control.Command) p.Response {
 	if err != nil {
 		return p.Fail(p.Invalid, "%v", err)
 	}
-	if err = m.update(d.Name, &device{cfg: d, router: r}); err != nil {
+	if displaced, err = m.update(d.Name, &device{cfg: d, router: r}); err != nil {
 		return p.Fail(p.Failure, "%v", err)
 	}
 	return p.OK(d)
@@ -293,7 +296,10 @@ func (m *Manager) Handle(ctx context.Context, q control.Command) p.Response {
 		}
 		return p.OK(m.discovered)
 	case "pair", "add":
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		// Leave room for separate direct and relay checks before the one
+		// request carrying the pairing code.
+		timeout, _ := time.ParseDuration(m.cfg.Routing.Timeout)
+		ctx, cancel := context.WithTimeout(ctx, 2*timeout+15*time.Second)
 		defer cancel()
 		return m.add(ctx, q)
 	case "remove", "route-set", "route-remove", "route-lock":

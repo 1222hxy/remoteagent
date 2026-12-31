@@ -131,6 +131,7 @@ type Response struct {
 	Version   int    `json:"version"`
 	Device    string `json:"device,omitempty"`
 	Route     string `json:"route,omitempty"`
+	Mode      string `json:"mode,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
 	*Status
 	Data  json.RawMessage `json:"data,omitempty"`

@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"time"
 
 	"remoteagent/internal/config"
 	"remoteagent/internal/control"
-	p "remoteagent/internal/protocol"
 )
 
 func Run(ctx context.Context, l net.Listener, dir, file string, cfg config.Controller) error {
@@ -25,10 +25,11 @@ func Run(ctx context.Context, l net.Listener, dir, file string, cfg config.Contr
 	err := control.Serve(ctx, l, "controller", m.Handle)
 	cancel()
 	m.mu.Lock()
-	for _, item := range m.devices {
+	devices := maps.Clone(m.devices)
+	m.mu.Unlock()
+	for _, item := range devices {
 		item.router.Close()
 	}
-	m.mu.Unlock()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -69,9 +70,9 @@ func (m *Manager) maintain(ctx context.Context) {
 // controller. No hardware or other management tools run on a schedule.
 func (m *Manager) pulse(ctx context.Context, item *device, interval time.Duration) {
 	timeout, _ := time.ParseDuration(m.cfg.Routing.Timeout)
-	ctx, stop := context.WithTimeout(ctx, timeout+time.Second)
+	ctx, stop := context.WithTimeout(ctx, 2*timeout+time.Second)
 	defer stop()
-	res := item.router.Call(ctx, p.Request{Op: "probe"})
+	res := item.router.Heartbeat(ctx)
 	var info struct {
 		Active bool `json:"active_task"`
 	}

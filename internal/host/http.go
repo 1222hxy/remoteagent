@@ -35,6 +35,9 @@ func (h *Engine) Revoke(peer string) error {
 		h.launch.Unlock()
 		return err
 	}
+	if peer == h.controller {
+		h.revoked.Store(true)
+	}
 	active := h.peers[peer]
 	delete(h.peers, peer)
 	h.mu.Unlock()
@@ -51,6 +54,11 @@ func (h *Engine) Revoke(peer string) error {
 }
 
 func (h *Engine) Serve(ctx context.Context, listener net.Listener) error {
+	if h.controller != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, h.until)
+		defer cancel()
+	}
 	connections := map[net.Conn]*connection{}
 	srv := &http.Server{
 		ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 20 * time.Second, IdleTimeout: 90 * time.Second,
@@ -84,7 +92,22 @@ func (h *Engine) Serve(ctx context.Context, listener net.Listener) error {
 	}
 	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
 	defer stop()
-	return srv.Serve(tls.NewListener(listener, h.Key.ServerTLS()))
+	defer srv.Close()
+	cfg := h.Key.ServerTLS()
+	if h.controller != "" {
+		verify := cfg.VerifyConnection
+		cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+			if err := verify(cs); err != nil {
+				return err
+			}
+			id, err := identity.Peer(cs)
+			if err != nil || !h.permitted(id) {
+				return identity.ErrIdentity
+			}
+			return nil
+		}
+	}
+	return srv.Serve(tls.NewListener(listener, cfg))
 }
 
 func (h *Engine) handle(w http.ResponseWriter, r *http.Request) {

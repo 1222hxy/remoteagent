@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,39 +17,47 @@ import (
 // The payload is the existing TLS stream. An uncertain transfer closes the
 // connection. No HTTP body or terminal input is automatically replayed.
 type httpLink struct {
-	url, token, id string
-	client         *http.Client
+	endpoint *endpoint
+	id       string
 }
 
 func (l *httpLink) exchange(ctx context.Context, action string, data []byte) ([]byte, error) {
-	req, e := http.NewRequestWithContext(ctx, "POST", l.url, bytes.NewReader(data))
+	req, e := http.NewRequestWithContext(ctx, "POST", l.endpoint.url, bytes.NewReader(data))
 	if e != nil {
 		return nil, e
 	}
-	req.Header.Set("Authorization", "Bearer "+l.token)
+	req.Header = l.endpoint.headers.Clone()
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-RA-Action", action)
 	if l.id != "" {
 		req.Header.Set("X-RA-Link", l.id)
 	}
-	resp, e := l.client.Do(req)
+	resp, e := l.endpoint.http.Do(req)
 	if e != nil {
 		return nil, e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("Web API 通道返回 HTTP %d", resp.StatusCode)
+		return nil, relayError(resp.StatusCode)
 	}
 	if action == "open" {
+		if resp.StatusCode == http.StatusNoContent && l.endpoint.host {
+			return nil, errWaiting
+		}
 		l.id = resp.Header.Get("X-RA-Link")
-		if !p.ValidID(l.id) {
+		if resp.StatusCode != http.StatusCreated || !p.ValidID(l.id) {
 			return nil, fmt.Errorf("无效的通道标识")
 		}
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
+	if len(body) > 64<<10 {
+		return nil, fmt.Errorf("中转返回的内容超过限制")
+	}
+	return body, err
 }
-func dialHTTP(ctx context.Context, origin, token string) (net.Conn, error) {
-	l := &httpLink{url: strings.TrimRight(origin, "/") + "/v1/link", token: token, client: &http.Client{CheckRedirect: noRedirect, Timeout: 25 * time.Second}}
+
+func (ep *endpoint) dialHTTP(ctx context.Context) (net.Conn, error) {
+	l := &httpLink{endpoint: ep}
 	if _, err := l.exchange(ctx, "open", nil); err != nil {
 		return nil, err
 	}

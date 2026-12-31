@@ -24,7 +24,8 @@ func Host(ctx context.Context) int {
 	var s Settings
 	root := &cobra.Command{Use: "ra-host", Short: "在此设备运行受配对保护的 RemoteAgent 执行端", Long: "只在受信设备运行。配对即授予本账户权限，默认仅在本机监听。"}
 	s.Flags(root)
-	var listen, bridge string
+	var listen string
+	var share sharing
 	var advertise bool
 	serve := &cobra.Command{Use: "serve", Short: "前台运行，按 Ctrl+C 停止并关闭任务", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		dir, e := config.Directory(s.Home, "host")
@@ -38,17 +39,17 @@ func Host(ctx context.Context) int {
 		if cmd.Flags().Changed("listen") {
 			cfg.Listen = listen
 		}
-		if cmd.Flags().Changed("bridge-listen") {
-			cfg.BridgeListen = bridge
-		}
 		if cmd.Flags().Changed("advertise") {
 			cfg.Advertise = advertise
 		}
-		return s.serveHost(ctx, dir, cfg)
+		if e := share.prepare(cmd); e != nil {
+			return e
+		}
+		return s.serveHost(ctx, dir, cfg, &share)
 	}}
 	serve.Flags().StringVar(&listen, "listen", "", "直连监听 IP:端口（默认 127.0.0.1:8942）")
 	serve.Flags().BoolVar(&advertise, "advertise", false, "在指定私网接口上公布 RemoteAgent 服务")
-	serve.Flags().StringVar(&bridge, "bridge-listen", "", "可选的本机固定网关上游 IP:端口，须设置 RA_ORIGIN_TOKEN")
+	share.flags(serve)
 	root.AddCommand(serve)
 	for _, item := range []struct {
 		name, desc string
@@ -142,7 +143,7 @@ func admin(key *identity.Key, g *identity.Grants, revoke func(string) error, a c
 	return p.OK(map[string]any{"controller": peer, "authorized": g.Contains(peer)})
 }
 
-func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host) error {
+func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host, share *sharing) error {
 	limits, e := cfg.Limits()
 	if e != nil {
 		return e
@@ -160,42 +161,77 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 	if e != nil {
 		return e
 	}
-	engine := host.New(key, grants, limits)
+	startup := map[string]any{"fingerprint": key.ID, "state": "running"}
+	var engine *host.Engine
+	var ctx context.Context
+	var cancel context.CancelFunc
+	shared := len(share.routes) != 0
+	if shared {
+		if e := share.consent(parent, key.ID); e != nil {
+			return e
+		}
+		until := time.Now().Add(share.duration)
+		engine, e = host.NewShare(key, grants, limits, share.controller, until)
+		if e != nil {
+			return e
+		}
+		ctx, cancel = context.WithDeadline(parent, until)
+		startup["controller"], startup["active_until"] = share.controller, until
+		go func() {
+			select {
+			case <-share.stop:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		defer fmt.Fprintln(os.Stderr, "本次协助已结束。")
+	} else {
+		ctx, cancel = context.WithCancel(parent)
+		engine = host.New(key, grants, limits)
+	}
 	defer engine.Close()
-	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	direct, e := net.Listen("tcp", cfg.Listen)
-	if e != nil {
-		return e
+	var listeners []net.Listener
+	if !shared || share.direct {
+		direct, e := net.Listen("tcp", cfg.Listen)
+		if e != nil {
+			return e
+		}
+		defer direct.Close()
+		startup["listen"] = direct.Addr().String()
+		if cfg.Advertise {
+			shutdown, e := discovery.Advertise(direct.Addr(), key.ID)
+			if e != nil {
+				return e
+			}
+			defer shutdown()
+		}
+		listeners = append(listeners, direct)
 	}
-	defer direct.Close()
-	startup := map[string]string{"listen": direct.Addr().String(), "fingerprint": key.ID, "state": "running"}
-	if cfg.Advertise {
-		shutdown, e := discovery.Advertise(direct.Addr(), key.ID)
+	if shared {
+		meeting, e := transport.Meet(ctx, key.ID, share.controller, share.routes, func(kind string, err error) {
+			fmt.Fprintf(os.Stderr, "%s 中转连接异常，%v\n", kind, err)
+		})
 		if e != nil {
 			return e
 		}
-		defer shutdown()
+		defer meeting.Close()
+		listeners = append(listeners, meeting)
+		var channels []string
+		for _, r := range share.routes {
+			channels = append(channels, r.Kind)
+		}
+		startup["relays"] = channels
 	}
-	ended := make(chan error, 4)
-	if cfg.BridgeListen != "" {
-		b, e := transport.NewBridge(os.Getenv("RA_ORIGIN_TOKEN"))
-		if e != nil {
-			return e
+	// Credentials for the relay never belong in a remote task's environment.
+	for _, name := range []string{"RA_HOST_TOKEN", "RA_RELAY_TOKEN", "RA_LAN_HOST_TOKEN", "RA_SSH_HOST_TOKEN", "RA_WORKERS_HOST_TOKEN"} {
+		if err := os.Unsetenv(name); err != nil {
+			return err
 		}
-		// The secret is used only by the bridge, never by child processes.
-		_ = os.Unsetenv("RA_ORIGIN_TOKEN")
-		ingress, e := net.Listen("tcp", cfg.BridgeListen)
-		if e != nil {
-			return e
-		}
-		defer ingress.Close()
-		defer b.Close()
-		startup["bridge_listen"] = ingress.Addr().String()
-		gateway := &http.Server{Handler: b, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, MaxHeaderBytes: 8192, IdleTimeout: time.Minute}
-		defer gateway.Close()
-		go func() { ended <- gateway.Serve(ingress) }()
-		go func() { ended <- engine.Serve(ctx, b) }()
+	}
+	ended := make(chan error, len(listeners)+1)
+	for _, l := range listeners {
+		go func() { ended <- engine.Serve(ctx, l) }()
 	}
 	go engine.Collect(ctx)
 	go func() {
@@ -204,14 +240,17 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 				time.AfterFunc(150*time.Millisecond, cancel)
 				return p.OK("正在停止执行端")
 			}
-			return admin(key, grants, engine.Revoke, a)
+			result := admin(key, grants, engine.Revoke, a)
+			if result.Error == nil && shared && a.Action == "revoke" && a.Value == share.controller {
+				time.AfterFunc(150*time.Millisecond, cancel)
+			}
+			return result
 		})
 	}()
-	go func() { ended <- engine.Serve(ctx, direct) }()
 	if err := s.Print(p.OK(startup)); err != nil {
 		return err
 	}
-	if !s.JSON {
+	if !shared && !s.JSON {
 		fmt.Fprintln(os.Stderr, "配对授予当前账户的完整权限。按 Ctrl+C 结束。")
 	}
 	select {

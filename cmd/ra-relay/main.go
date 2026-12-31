@@ -15,26 +15,23 @@ import (
 	"remoteagent/internal/version"
 )
 
-const help = `ra-relay 将 POST /v1/link 转发到管理员指定的固定上游。
+const help = `ra-relay 让主控机和目标机分别主动连接同一个 HTTPS 入口。
 
 用法
-  ra-relay serve --origin https://host:port [--listen 127.0.0.1:9845] [--cert FILE --key FILE]
+  ra-relay serve [--listen 127.0.0.1:9845] [--cert FILE --key FILE]
 
 选项
-  --origin  必填，使用经受信私有网络可达的 ra-host 专用接口。
-            只填写协议、主机和可选端口。上游路径固定为 /v1/link。
-            使用系统信任的 HTTPS 证书，仅 127.0.0.1 和 [::1] 可使用 HTTP。
   --listen  默认 127.0.0.1:9845。仅 127.0.0.1 和 [::1] 可省略证书和私钥。
   --cert    入口 TLS 证书链文件（PEM）。
   --key     入口 TLS 私钥文件（PEM）。
 
 必需的环境变量
   RA_RELAY_TOKEN   客户端请求入口时使用的 Bearer 令牌。
-  RA_ORIGIN_TOKEN  转发至上游时替换使用的 Bearer 令牌。
+  RA_HOST_TOKEN    双端主动连接时由目标机提供的 Bearer 令牌。
   两者必须不同，每个至少 32 字节，只设置令牌本身，不带 Bearer 前缀。
 
-不接受查询参数、协议升级或压缩，不跟随上游重定向。
-请求体和响应体各限 1 MiB，支持 30 秒长轮询。
+仅接受 POST /v2/link，不接受查询参数、协议升级或压缩。
+双端模式只匹配同时在线的设备，不保存离线请求。
 `
 
 func main() {
@@ -59,7 +56,6 @@ func run(args []string) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // Never echo unrecognized arguments.
 	listen := flags.String("listen", "127.0.0.1:9845", "")
-	origin := flags.String("origin", "", "")
 	cert := flags.String("cert", "", "")
 	key := flags.String("key", "", "")
 	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
@@ -75,10 +71,11 @@ func run(args []string) error {
 	if (*cert == "") != (*key == "") || (*cert == "" && host != "127.0.0.1" && host != "::1") {
 		return errors.New("非回环监听须使用 TLS，--cert 和 --key 必须同时提供")
 	}
-	handler, err := relay.New(*origin, os.Getenv("RA_RELAY_TOKEN"), os.Getenv("RA_ORIGIN_TOKEN"))
+	handler, err := relay.NewPairs(os.Getenv("RA_RELAY_TOKEN"), os.Getenv("RA_HOST_TOKEN"))
 	if err != nil {
 		return err
 	}
+	defer handler.Close()
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           handler,

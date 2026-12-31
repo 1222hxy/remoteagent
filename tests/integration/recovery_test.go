@@ -4,9 +4,11 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,7 +47,11 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	engine := host.New(hk, grants, session.Defaults())
+	until, _ := ctx.Deadline()
+	engine, e := host.NewShare(hk, grants, session.Defaults(), ck.ID, until)
+	if e != nil {
+		t.Fatal(e)
+	}
 	defer engine.Close()
 	direct, e := net.Listen("tcp", "127.0.0.1:0")
 	if e != nil {
@@ -68,6 +74,22 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 		}
 		return res
 	}
+	// A previously paired device cannot join a different operator's share.
+	other, e := identity.LoadOrCreate(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = grants.Set(other.ID, true); e != nil {
+		t.Fatal(e)
+	}
+	uninvited, e := transport.NewClient(other, hk.ID, a)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer uninvited.Close()
+	if res, err := uninvited.Call(ctx, p.Request{Op: "list"}); err == nil && res.Error == nil {
+		t.Fatal("uninvited peer admitted")
+	}
 	denied, e := plain.Call(ctx, p.Request{Op: "list"})
 	if e != nil || denied.Error == nil || denied.Error.Code != p.Denied {
 		t.Fatalf("unpaired access: %v %v", denied, e)
@@ -78,26 +100,32 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 	}
 	_, secret, _ := identity.ParseCode(code)
 	check(plain.Call(ctx, p.Request{Op: "pair", Code: secret}))
-	const internal = "test-only-origin-token-000000000000000"
-	const access = "test-only-relay-token-0000000000000000"
-	bridge, e := transport.NewBridge(internal)
+	hostToken, access := p.NewID(), p.NewID()
+	handler, e := relay.NewPairs(access, hostToken)
 	if e != nil {
 		t.Fatal(e)
 	}
-	go engine.Serve(ctx, bridge)
-	origin := httptest.NewServer(bridge)
-	defer origin.Close()
-	defer bridge.Close()
-	handler, e := relay.New(origin.URL, access, internal)
-	if e != nil {
-		t.Fatal(e)
-	}
-	api := httptest.NewServer(handler)
+	var joins atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-RA-Role") == "controller" && r.Header.Get("X-RA-Action") == "open" {
+			joins.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	defer api.Close()
+	defer handler.Close()
 	t.Setenv("RA_TEST_API", access)
-	b := config.Route{Kind: "webapi", Address: api.URL, TokenEnv: "RA_TEST_API"}
-	cfg := config.DefaultController()
-	r, e := routing.New(cfg, config.Device{Name: "test", Pin: hk.ID, Routes: []config.Route{a, b}}, ck)
+	t.Setenv("RA_TEST_HOST", hostToken)
+	offer := config.Route{Kind: "webapi", Relay: api.URL, TokenEnv: "RA_TEST_HOST"}
+	meeting, e := transport.Meet(ctx, hk.ID, ck.ID, []config.Route{offer}, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer meeting.Close()
+	go engine.Serve(ctx, meeting)
+	route := config.Route{Kind: "webapi", Address: a.Address, Relay: api.URL, TokenEnv: "RA_TEST_API"}
+	device := config.Device{Name: "test", Pin: hk.ID, Mode: "webapi", Routes: []config.Route{route}}
+	r, e := routing.New(config.DefaultController(), device, ck)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -111,7 +139,7 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 	}
 	start := p.Request{Op: "start", RequestID: p.NewID(), Args: []string{os.Args[0], "--echo-input"}}
 	result := call(start)
-	if result.Route != "lan" || result.State != "running" {
+	if result.Route != "webapi" || result.Mode != "direct" || joins.Load() != 0 || result.State != "running" {
 		t.Fatalf("start: %+v", result)
 	}
 	id := result.TaskID
@@ -121,7 +149,7 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 	<-stopped
 	// Query after losing the original acknowledgement, then check de-duplication.
 	receipt := call(p.Request{Op: "lookup", RequestID: start.RequestID})
-	if receipt.Route != "webapi" || receipt.TaskID != id || call(start).TaskID != id {
+	if receipt.Route != "webapi" || receipt.Mode != "relay" || receipt.TaskID != id || call(start).TaskID != id {
 		t.Fatal("wrong receipt or duplicate task")
 	}
 	send.RequestID = p.NewID()
@@ -144,21 +172,16 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 			break
 		}
 	}
-	// Exercise the WebSocket origin with the same engine and a real TLS handshake.
-	t.Setenv("RA_TEST_WS", internal)
-	ws, e := transport.NewClient(ck, hk.ID, config.Route{Kind: "workers", Address: origin.URL, TokenEnv: "RA_TEST_WS"})
-	if e != nil {
-		t.Fatal(e)
+	if joins.Load() != 1 {
+		t.Fatal("expected a single reused relay connection")
 	}
-	defer ws.Close()
-	check(ws.Call(ctx, p.Request{Op: "status", ID: id}))
 	if e := engine.Revoke(ck.ID); e != nil {
 		t.Fatal(e)
 	}
-	if v, e := ws.Call(ctx, p.Request{Op: "status", ID: id}); e == nil && v.Error == nil {
-		t.Fatal("revoked peer still authorized")
+	// Even a newly granted identity cannot resume a revoked share.
+	if e = grants.Set(ck.ID, true); e != nil {
+		t.Fatal(e)
 	}
-	// A request with a newly opened connection must also fail.
 	if v := r.Call(ctx, p.Request{Op: "status", ID: id}); v.Error == nil {
 		t.Fatal("revoked peer reconnected")
 	}
