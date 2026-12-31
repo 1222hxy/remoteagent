@@ -85,6 +85,8 @@ func (c *clientCLI) start(action string) *cobra.Command {
 			if e := c.Print(res); e != nil {
 				return e
 			}
+		} else if q.PTY && !c.JSON {
+			fmt.Fprintf(os.Stderr, "交互任务 %s，另开终端用 ractl task attach %s %s 接入。\n", res.ID(), dev, res.ID())
 		}
 		return c.stream(cmd.Context(), dev, res.ID(), 0, true, false, &res)
 	}}
@@ -338,6 +340,9 @@ func (c *clientCLI) stream(ctx context.Context, dev, id string, offset int64, fo
 			}
 		}
 		if complete {
+			if !c.JSON && !c.JSONL && result.Reason != "" {
+				fmt.Fprintln(os.Stderr, result.Reason)
+			}
 			if started != nil && (result.ExitCode == nil || *result.ExitCode != 0) {
 				if !c.JSON && !c.JSONL {
 					fmt.Fprint(os.Stderr, "远程任务 "+id+" "+result.State)

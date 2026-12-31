@@ -183,6 +183,10 @@ func (m *Manager) trim(now time.Time) {
 func (j *job) stop(why string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	return j.stopLocked(why)
+}
+
+func (j *job) stopLocked(why string) error {
 	if j.st.Done() || j.stopping != "" {
 		return nil
 	}
@@ -251,11 +255,16 @@ func (m *Manager) start(ctx context.Context, owner string, q p.Request) p.Respon
 			defer timer.Stop()
 		}
 		code, e := proc.Wait()
-		if e != nil {
+		if code < 0 {
 			m.finish(j, "terminated", -1, e)
-		} else {
-			m.finish(j, "exited", code, nil)
+			return
 		}
+		// The process has an exit code even if a descendant retained the
+		// output pipe after it exited. Report both facts independently.
+		if e != nil {
+			e = fmt.Errorf("主进程已退出，输出可能不完整：%w", e)
+		}
+		m.finish(j, "exited", code, e)
 	}()
 	return resp
 }
@@ -431,11 +440,10 @@ func (m *Manager) Reap(now time.Time) {
 	m.trim(now)
 	for _, j := range m.jobs {
 		j.mu.Lock()
-		idle := !j.st.Done() && j.idle && now.Sub(j.lastAccess) >= m.limits.Idle
-		j.mu.Unlock()
-		if idle {
-			_ = j.stop("timeout")
+		if !j.st.Done() && j.idle && now.Sub(j.lastAccess) >= m.limits.Idle {
+			_ = j.stopLocked("timeout")
 		}
+		j.mu.Unlock()
 	}
 }
 func (m *Manager) Close() {
