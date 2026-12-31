@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	p "remoteagent/internal/protocol"
@@ -90,8 +91,8 @@ func (h *Engine) mcpTool(ctx context.Context, id, tool string, a mcpArgs) p.Resp
 	case "request_admin_pwsh":
 		var command string
 		if !a.take("command", &command) || len(a) != 0 || strings.TrimSpace(command) == "" ||
-			strings.ContainsRune(command, 0) || utf8.RuneCountInString(command) > 16384 {
-			return p.Fail(p.Invalid, "请提供需要本机用户核对的 PowerShell 命令文本")
+			!reviewablePowerShell(command) {
+			return p.Fail(p.Invalid, "请提供可完整核对的命令，限 1500 字符、16 行，不能包含脱敏内容或不可见控制字符")
 		}
 		if runtime.GOOS != "windows" || h.activity == nil {
 			return p.Fail(p.Unsupported, "请在 Windows 上使用 RemoteAgent 被控端交互界面")
@@ -100,7 +101,7 @@ func (h *Engine) mcpTool(ctx context.Context, id, tool string, a mcpArgs) p.Resp
 		// handle is created for an administrator console.
 		return p.OK(map[string]any{
 			"state": "local_action_required", "executed": false,
-			"message": "请提醒用户在被控电脑核对命令，手动确认 Windows UAC 并在本机管理员 PowerShell 中执行。未自动执行。",
+			"message": "请用户在被控电脑两分钟内选中请求，在概览按 A 核对并批准。通过 Windows UAC 后自动执行一次。当前仅已送达，执行结果请在本机核实。",
 		})
 	case "wait_tasks":
 		return h.waitTasks(ctx, a)
@@ -376,4 +377,16 @@ func taskOutput(r p.Response, read bool, remaining int) p.Response {
 		*p.Status
 		Chunks []chunk `json:"chunks"`
 	}{&s, chunks})
+}
+
+func reviewablePowerShell(command string) bool {
+	if utf8.RuneCountInString(command) > 1500 || strings.Count(command, "\n") >= 16 || RedactActivity(command) != command {
+		return false
+	}
+	for _, r := range strings.ReplaceAll(command, "\r\n", "\n") {
+		if r != '\n' && !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
 }

@@ -186,3 +186,14 @@ func TestMCPOutputByteCursor(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminReviewMustBeComplete(t *testing.T) {
+	for _, command := range []string{"Get-Date\x00", "Get-Date\rGet-Location", "Get-Date\u202e", "Write-Output password=example", strings.Repeat("x", 1501), strings.Repeat("Get-Date\n", 16)} {
+		if reviewablePowerShell(command) {
+			t.Fatal("accepted ambiguous review")
+		}
+	}
+	if !reviewablePowerShell("Get-Date\r\nGet-Location") {
+		t.Fatal("CRLF")
+	}
+}

@@ -5,6 +5,7 @@ import proxy from "../downloads/index.ts";
 test("updates stay on the download domain and only proxy matching release files", async t => {
   const name = "remoteagent-0.2.3-windows-amd64.zip";
   const file = {name, size: 321, digest: "sha256:" + "a".repeat(64)};
+  file.binary = {offset: 50, compressed: 171, size: 412, digest: "sha256:"+"b".repeat(64)};
   const release = {tag_name: "v0.2.3", draft: false, prerelease: false, body: "更新", body_en: "Changes",
     assets: [{...file, browser_download_url: "https://invalid.example/"}, {...file, name: "other.zip"}]};
   const hits = new Map();
@@ -16,6 +17,9 @@ test("updates stay on the download domain and only proxy matching release files"
     assert.equal(new Headers(options.headers).has("authorization"), false);
     if (new Headers(options.headers).get("range") === "bytes=1-2") {
       return new Response(new Uint8Array([2,3]), {status:206,headers:{"Content-Range":"bytes 1-2/3"}});
+    }
+    if (new Headers(options.headers).get("range") === "bytes=0-2") {
+      return new Response(new Uint8Array([1,2,3]), {status:206,headers:{"Content-Range":"bytes 0-2/3","Content-Length":"3"}});
     }
     if (url.endsWith("/latest/download/update.json")) return Response.json(release);
     return new Response(new Uint8Array([1,2,3]));
@@ -39,6 +43,14 @@ test("updates stay on the download domain and only proxy matching release files"
   assert.deepEqual(await info.json(), {...release, assets: [file]});
   assert.equal((await request("updates/latest", "HEAD")).body, null);
   assert.equal(upstream.length, 1);
+  const block = () => proxy.fetch(new Request("https://ra.cocoseek.xyz/dl/updates/"+name,
+    {headers:{Range:"bytes=0-2"}}), {}, {waitUntil(){}});
+  assert.equal((await block()).status,206);
+  const cached=await block();
+  assert.equal(cached.status,206);
+  assert.equal(cached.headers.get("Content-Range"),"bytes 0-2/3");
+  assert.deepEqual([...new Uint8Array(await cached.arrayBuffer())],[1,2,3]);
+  assert.equal(upstream.length,2);
   const result = await request("updates/"+name);
   assert.equal(result.status, 200);
   assert.equal(result.headers.get("location"), null);

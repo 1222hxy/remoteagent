@@ -1,4 +1,5 @@
 import { illustration } from "./illustration.ts";
+import { downloadScript } from "./download.ts";
 
 const repo = "https://github.com/1222hxy/remoteagent";
 const source = "https://ra.cocoseek.xyz/dl/";
@@ -56,6 +57,12 @@ h1{font-size:clamp(44px,4.65vw,67px);line-height:1.21;letter-spacing:-.045em;mar
 h1 span{color:var(--brand);background:linear-gradient(105deg,#5046e5,#8559f6);background-clip:text;-webkit-text-fill-color:transparent}
 .intro p{max-width:490px;color:var(--muted);font-size:17px;line-height:1.85;text-wrap:pretty}
 .links{gap:14px;margin-top:31px}
+#transfer{max-width:460px;margin:18px auto 0 0;font-size:14px;font-variant-numeric:tabular-nums;color:var(--muted)}
+#transfer div{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#transfer span{margin-right:auto;overflow-wrap:anywhere}
+#transfer a,#transfer button{padding:4px 0;text-decoration:underline;text-underline-offset:3px;color:var(--brand)}
+#transfer progress{width:100%;height:9px;accent-color:var(--brand)}
+@media(max-width:760px){#transfer{margin-inline:auto;text-align:left}}
 .action{padding:14px 22px;border-radius:12px;gap:10px;background:white;border:1px solid #dbdef0;font-weight:600;justify-content:center;box-shadow:0 2px 4px #13215f08;transition:transform .16s}
 .action:hover{border-color:#b0a3fa;transform:translateY(-2px)}
 .primary,.primary:hover{color:white;border-color:transparent;background:linear-gradient(120deg,#5549e6,#7558f5);box-shadow:0 7px 16px #5e51ed2b}
@@ -152,10 +159,7 @@ document.querySelector("#copy").addEventListener("click", async () => {
   clearTimeout(reset);
   reset = setTimeout(() => feedback.textContent = "复制",2200);
 });
-fetch("/dl/updates/latest").then(r => r.ok ? r.json() : null).then(info => {
-  if (info && /^v[0-9]+[.][0-9]+[.][0-9]+$/.test(info.tag_name))
-    document.querySelector("#version").textContent = info.tag_name + " · 最新版本";
-}).catch(() => {});
+${downloadScript}
 `;
 
 const html = `<!doctype html>
@@ -182,6 +186,10 @@ const html = `<!doctype html>
 <div class="links">
 <a class="action primary" href="${windows}" download="RemoteAgent.exe">${icon('win')}下载 Windows 版</a>
 <a class="action" href="${linux}" download="remoteagent">${icon('download')}下载 Linux 版</a>
+</div>
+<div id="transfer" hidden>
+<div><span id="transfer-state" role="status"></span><button type="button">取消</button><a href="${windows}" download>普通下载</a></div>
+<progress max="1" value="0" aria-label="下载进度"></progress>
 </div></div>
 ${illustration}
 </section>

@@ -160,9 +160,10 @@ func (m *livePanel) grouped() ([]activityRow, int) {
 
 func (m *livePanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
+	case adminDecision:
+		return m, m.afterReview(v)
 	case adminOpened:
-		m.admin.busy = false
-		m.admin.notice = v.message
+		m.finishAdmin(v.message)
 	case copyResult:
 		m.copyUntil = m.now.Add(2 * time.Second)
 		m.copyFailed = v.err != nil
@@ -176,13 +177,18 @@ func (m *livePanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.state, m.online, m.start = state, online, m.now
 		}
 		m.rows = m.read()
-		if m.focus != 0 || len(m.expanded) > 0 {
+		if m.focus != 0 || len(m.expanded) > 0 || len(m.admin.notices) > 0 {
 			ids := make(map[uint64]bool, len(m.rows))
 			for _, a := range m.rows {
 				ids[a.Seq] = true
 			}
 			if !ids[m.focus] {
 				m.focus = 0
+			}
+			for id := range m.admin.notices {
+				if !ids[id] {
+					delete(m.admin.notices, id)
+				}
 			}
 			for id := range m.expanded {
 				if !ids[id] {
@@ -209,10 +215,7 @@ func (m *livePanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "a":
 			if len(items) > 0 && m.canOpenAdmin(items[i].Activity) {
-				m.focus = items[i].Seq
-				m.admin = adminConsole{seq: m.focus, busy: true}
-				lang := m.Language
-				return m, func() tea.Msg { return openLocalAdmin(lang) }
+				return m, m.reviewAdmin(items[i].Activity)
 			}
 		case "esc", "q", "2", "ctrl+c":
 			m.confirm = true

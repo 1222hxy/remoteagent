@@ -58,7 +58,27 @@ func release(out string) error {
 			if err != nil {
 				return err
 			}
-			assets = append(assets, map[string]any{"name": name, "size": info.Size(), "digest": fmt.Sprintf("sha256:%x", sum)})
+			// Expose the compressed executable's span to browsers. The full
+			// archive and the extracted single file are verified independently.
+			reader, err := zip.OpenReader(filepath.Join(out, name))
+			if err != nil {
+				return err
+			}
+			defer reader.Close()
+			if len(reader.File) == 0 || reader.File[0].Name != files[0].name || reader.File[0].Method != zip.Deflate {
+				return fmt.Errorf("缺少单文件程序 %s", name)
+			}
+			app := reader.File[0]
+			start, err := app.DataOffset()
+			if err != nil {
+				return err
+			}
+			digest := sha256.New()
+			if err := files[0].copyTo(digest); err != nil {
+				return err
+			}
+			assets = append(assets, map[string]any{"name": name, "size": info.Size(), "digest": fmt.Sprintf("sha256:%x", sum),
+				"binary": map[string]any{"offset": start, "compressed": app.CompressedSize64, "size": app.UncompressedSize64, "digest": fmt.Sprintf("sha256:%x", digest.Sum(nil))}})
 		}
 		fmt.Println(filepath.Join(out, name))
 		return nil
@@ -70,7 +90,7 @@ func release(out string) error {
 			// Bundle sources only. Never walk node_modules or local configuration.
 			for _, name := range []string{
 				"README.md", "package.json", "package-lock.json", "tsconfig.json",
-				"cloudflare.config.ts", "src/index.ts", "src/device-hub.ts", "src/mcp.ts", "src/home.ts", "src/illustration.ts",
+				"cloudflare.config.ts", "src/index.ts", "src/device-hub.ts", "src/mcp.ts", "src/home.ts", "src/illustration.ts", "src/download.ts",
 				"test/entry.test.mjs", "test/device-hub.test.mjs", "test/mcp.test.mjs",
 			} {
 				files = append(files, entry{filepath.Join("workers", name), name, 0644})

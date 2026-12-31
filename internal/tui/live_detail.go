@@ -132,7 +132,11 @@ func (m *livePanel) detailLines(a host.Activity, w, limit int) []string {
 		}
 	default:
 		if a.Tool == "request_admin_pwsh" && a.Failure == "" && !a.Ended.IsZero() {
-			add(t("仅供核对 · 命令未执行", "Preview only - command not executed"))
+			if _, handled := m.admin.notices[a.Seq]; !handled {
+				add(t("管理员请求 · 尚未执行", "Admin request · Not executed"))
+			} else {
+				add(t("管理员请求 · 本机审核", "Admin request · Local review"))
+			}
 			add(m.adminHint(a))
 			add(liveText(strings.ReplaceAll(a.Detail, "\r\n", "\n")))
 			break

@@ -60,7 +60,7 @@ func autoUpdate(ctx context.Context) {
 	if os.Getenv("RA_AUTO_UPDATE") != "1" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	result, err := updateClient(ctx, true, nil)
 	if err != nil {
@@ -106,17 +106,11 @@ func updateClient(ctx context.Context, install bool, progress func(int64, int64)
 		if resp.StatusCode != 200 {
 			return nil, fmt.Errorf("ra.cocoseek.xyz HTTP %d", resp.StatusCode)
 		}
-		var buf bytes.Buffer
-		var dst io.Writer = &buf
-		if path != "latest" && progress != nil {
-			progress(0, limit)
-			dst = io.MultiWriter(&buf, &downloadProgress{total: limit, report: progress})
+		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if int64(len(data)) > limit {
+			return nil, errors.New("更新清单超过大小限制")
 		}
-		n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
-		if n > limit {
-			return nil, errors.New("下载超过大小限制")
-		}
-		return buf.Bytes(), err
+		return data, err
 	}
 	checkCtx, stop := context.WithTimeout(ctx, 12*time.Second)
 	data, err := fetch(checkCtx, "latest", 2<<20)
@@ -168,7 +162,7 @@ func updateClient(ctx context.Context, install bool, progress func(int64, int64)
 		if a.Size <= 0 || a.Size > updateLimit || !hasPrefix || decodeErr != nil || len(decoded) != sha256.Size {
 			return nil, errors.New("发布包大小或摘要无效")
 		}
-		archive, err := fetch(ctx, asset, a.Size)
+		archive, err := downloadUpdate(ctx, client, updateOrigin+asset, a.Size, progress)
 		if err != nil {
 			return nil, err
 		}
@@ -187,17 +181,6 @@ func updateClient(ctx context.Context, install bool, progress func(int64, int64)
 		return result, nil
 	}
 	return nil, fmt.Errorf("未找到 %s", asset)
-}
-
-type downloadProgress struct {
-	done, total int64
-	report      func(int64, int64)
-}
-
-func (d *downloadProgress) Write(b []byte) (int, error) {
-	d.done += int64(len(b))
-	d.report(d.done, d.total)
-	return len(b), nil
 }
 
 func installArchive(ctx context.Context, archive []byte, exe, name, program string) error {

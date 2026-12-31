@@ -69,7 +69,12 @@ func (l *activityLog) begin(id, tool string, args mcpArgs) *Activity {
 			a.Detail = "#" + id[:8]
 		}
 	}
-	a.Detail = RedactActivity(strings.TrimSpace(a.Detail))
+	if tool == "request_admin_pwsh" {
+		// Successful requests must have an exact, unmodified local review.
+		a.Detail = RedactActivity(a.Detail)
+	} else {
+		a.Detail = RedactActivity(strings.TrimSpace(a.Detail))
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.seq++

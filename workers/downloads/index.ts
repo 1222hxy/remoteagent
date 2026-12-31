@@ -28,7 +28,13 @@ function manifest(data: unknown) {
     if (!match || "v" + match[1] !== r.tag_name) continue;
     if (!Number.isSafeInteger(a.size) || a.size <= 0 || a.size > 96*1024*1024 ||
         typeof a.digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(a.digest)) return;
-    files.push({ name: a.name, size: a.size, digest: a.digest });
+    const bin = a.binary;
+    const binary = bin && Number.isSafeInteger(bin.offset) && bin.offset > 0 &&
+      Number.isSafeInteger(bin.compressed) && bin.compressed > 0 && bin.offset + bin.compressed <= a.size &&
+      Number.isSafeInteger(bin.size) && bin.size > 0 && bin.size <= 96*1024*1024 &&
+      typeof bin.digest === "string" && /^sha256:[0-9a-f]{64}$/.test(bin.digest)
+      ? { offset: bin.offset, compressed: bin.compressed, size: bin.size, digest: bin.digest } : undefined;
+    files.push({ name: a.name, size: a.size, digest: a.digest, binary });
   }
   if (files.length) return {
     tag_name: r.tag_name, draft: false, prerelease: false, assets: files,
@@ -55,13 +61,25 @@ export default {
     const range = file && request.method === "GET" ? request.headers.get("Range") : null;
     if (range && !/^bytes=(?:\d{1,16}-\d{0,16}|-\d{1,16})$/.test(range)) return error(416);
     const validator = range && request.headers.get("If-Range");
-    const key = new Request(url.origin + "/single-file" + url.pathname,
+    const key = new Request(url.origin + (file ? "/single-file" : "/manifest-v2") + url.pathname,
       range ? {headers: {Range: range}} : {});
     const cache = caches.default;
     const hit = await cache.match(key);
     if (hit && (!validator || validator === hit.headers.get("ETag")) &&
         (!range || hit.status === 206 || hit.status === 416)) {
       return request.method === "HEAD" ? new Response(null,hit) : hit;
+    }
+
+    // Cache fixed-size segments for immutable release archives only. The
+    // Cache API stores 200 responses, so restore 206 on the way out.
+    const block = 512 * 1024;
+    const match = update?.file && !validator && range?.match(/^bytes=(\d+)-(\d+)$/);
+    const start = Number(match?.[1]), end = Number(match?.[2]);
+    const partKey = match && start % block === 0 && start < 96*1024*1024 &&
+      end >= start && end < start + block ? new Request(key.url + "/part/" + start + "-" + end) : null;
+    if (partKey) {
+      const part = await cache.match(partKey);
+      if (part) return new Response(part.body, {status:206, headers:part.headers});
     }
 
     // GitHub redirects to a signed release asset. Resolve it at the edge.
@@ -102,6 +120,13 @@ export default {
       const contentRange = asset.headers.get("Content-Range");
       if (!contentRange || !/^bytes \d+-\d+\/\d+$/.test(contentRange)) return error(502);
       headers.set("Content-Range",contentRange);
+      if (partKey && contentRange.startsWith("bytes "+start+"-"+end+"/") &&
+          Number(size) === end-start+1 && (end-start+1 === block || contentRange.endsWith("/"+(end+1)))) {
+        const chunk = await asset.arrayBuffer();
+        if (chunk.byteLength !== end-start+1) return error(502);
+        ctx.waitUntil(cache.put(partKey, new Response(chunk, {headers})));
+        return new Response(chunk, {status:206, headers});
+      }
     }
     const response = new Response(asset.body, { headers, status: asset.status });
     if (request.method === "GET" && !range) ctx.waitUntil(cache.put(key, response.clone()));

@@ -48,6 +48,13 @@ func TestLocalAdminNotice(t *testing.T) {
 	m.now = now
 	check(true)
 	check(false)
+	decision := adminDecision{1, rows[0].Detail, true}
+	if _, cmd := m.Update(decision); cmd == nil {
+		t.Fatal("local approval should schedule launch")
+	}
+	if _, cmd := m.Update(decision); cmd != nil {
+		t.Fatal("duplicate approval")
+	}
 	m.Update(adminOpened{message: "已取消 UAC"})
 	check(false)
 	if !strings.Contains(m.View(), "已取消 UAC") {
@@ -324,5 +331,48 @@ func TestLiveCopyAndHighlight(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("h")})
 	if _, cmd := m.Update(key); cmd != nil || m.copyText(a) != "" || strings.Contains(m.View(), "example.org") {
 		t.Fatal("hidden details exposed")
+	}
+}
+
+func TestLocalAdminReviewBoundToOneLiveRequest(t *testing.T) {
+	for _, change := range []string{"decline", "expired", "changed", "removed", "hidden", "offline", "selection", "valid"} {
+		t.Run(change, func(t *testing.T) {
+			now := time.Now()
+			rows := []host.Activity{{Seq: 1, Ended: now, Tool: "request_admin_pwsh", Detail: "Get-Date"}, {Seq: 2, Ended: now, Tool: "request_admin_pwsh", Detail: "Get-Location"}}
+			online := true
+			m := newLivePanel(English, "pc", "https://example.org", func() []host.Activity { return rows }, func() (string, bool) { return "", online })
+			first := rows[0]
+			m.reviewAdmin(first)
+			switch change {
+			case "expired":
+				m.now = now.Add(2 * time.Minute)
+			case "changed":
+				rows[0].Detail = "Get-Location"
+			case "removed":
+				rows = rows[1:]
+			case "hidden":
+				m.hide = true
+			case "offline":
+				online = false
+			case "selection":
+				m.focus = 2
+			}
+			d := adminDecision{1, first.Detail, change != "decline"}
+			if got := m.afterReview(d) != nil; got != (change == "valid") {
+				t.Fatal("unexpected launch decision", got)
+			}
+			if m.afterReview(d) != nil {
+				t.Fatal("replay")
+			}
+			m.finishAdmin("done")
+			m.hide = false
+			m.now = now
+			online = true
+			m.reviewAdmin(host.Activity{Seq: 2, Ended: now, Tool: "request_admin_pwsh", Detail: "Get-Location"})
+			m.finishAdmin("done")
+			if m.canOpenAdmin(first) {
+				t.Fatal("allowed old approval after switching requests")
+			}
+		})
 	}
 }
