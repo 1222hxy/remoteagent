@@ -1,5 +1,6 @@
 // Only proxy official release files. Never forward the caller's headers or URL.
 const assets = new Map([
+  ["/dl/win.zip", "ra-host-windows-amd64.zip"],
   ["/dl/win", "ra-host-windows-amd64.tgz"],
   ["/dl/linux", "ra-host-linux-amd64.tgz"],
 ]);

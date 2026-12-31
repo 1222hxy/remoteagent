@@ -100,6 +100,12 @@ func release(out string) error {
 			if err := pack("ra-host-"+target+".tgz", hostFiles, writeHost); err != nil {
 				return err
 			}
+			// Windows PowerShell can unpack ZIP files even without curl.exe or tar.exe.
+			if goos == "windows" {
+				if err := pack("ra-host-"+target+".zip", hostFiles, writeZip); err != nil {
+					return err
+				}
+			}
 			files = append(files, notices...)
 			for _, name := range docs {
 				files = append(files, entry{name, filepath.ToSlash(name), 0644})

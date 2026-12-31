@@ -15,38 +15,54 @@
 
 ## 一行安装并运行目标端
 
-在目标机上用普通账户打开一个空目录，复制对应命令。需要 `curl` 和 `tar`，无需 Go 或管理员权限。默认通过 `ra.cocoseek.xyz` 下载，目标机无需直接访问 GitHub。
+在目标机上用普通账户打开空目录，复制对应的一行。默认从 `ra.cocoseek.xyz` 下载，无需直接访问 GitHub，也无需 Go 或管理员权限。
 
-**Windows x64 · CMD、Windows PowerShell 5.1 和 PowerShell 7（pwsh）通用**
+Windows 使用 PowerShell 自带的下载和 ZIP 解压功能，CMD 会调用 Windows PowerShell。无需 `curl.exe` 或 `tar.exe`。Linux 需要 `tar` 和 gzip，下载先用 `curl`，缺少它或下载失败时自动改用 `wget`。
 
-```powershell
-cmd /d /c "curl.exe -fLo ra-host.tgz https://ra.cocoseek.xyz/dl/win && tar.exe -xzf ra-host.tgz && .\ra-bin\ra-host.exe serve"
+**Windows x64 · CMD**
+
+```bat
+powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; Invoke-WebRequest https://ra.cocoseek.xyz/dl/win.zip -UseBasicParsing -OutFile ra-host.zip; Import-Module $PSHOME\Modules\Microsoft.PowerShell.Archive; Expand-Archive ra-host.zip ra-bin; .\ra-bin\ra-host.exe serve"
 ```
 
-**Linux x86_64**
+**Windows x64 · PowerShell 5.1 或 7（pwsh）**
+
+```powershell
+& { $ErrorActionPreference='Stop'; Invoke-WebRequest https://ra.cocoseek.xyz/dl/win.zip -UseBasicParsing -OutFile ra-host.zip; Import-Module $PSHOME\Modules\Microsoft.PowerShell.Archive; Expand-Archive ra-host.zip ra-bin; .\ra-bin\ra-host.exe serve }
+```
+
+**Linux x86_64 · sh / Bash**
 
 ```sh
-curl -fLo ra-host.tgz https://ra.cocoseek.xyz/dl/linux && tar -xzf ra-host.tgz && ./ra-bin/ra-host serve
+(u=https://ra.cocoseek.xyz/dl/linux; command -v curl >/dev/null && curl -fLo ra-host.tgz "$u" || wget -O ra-host.tgz "$u") && tar -xzf ra-host.tgz && ./ra-bin/ra-host serve
 ```
 
 <details>
 <summary>备用安装命令 · 直接从 GitHub Releases 下载</summary>
 
-**Windows x64 · CMD 或 PowerShell**
+**Windows x64 · CMD**
 
-```powershell
-cmd /d /c "curl.exe -fLo ra-host.tgz https://github.com/1222hxy/remoteagent/releases/latest/download/ra-host-windows-amd64.tgz && tar.exe -xzf ra-host.tgz && .\ra-bin\ra-host.exe serve"
+```bat
+powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; Invoke-WebRequest https://github.com/1222hxy/remoteagent/releases/latest/download/ra-host-windows-amd64.zip -UseBasicParsing -OutFile ra-host.zip; Import-Module $PSHOME\Modules\Microsoft.PowerShell.Archive; Expand-Archive ra-host.zip ra-bin; .\ra-bin\ra-host.exe serve"
 ```
 
-**Linux x86_64**
+**Windows x64 · PowerShell 5.1 或 7（pwsh）**
+
+```powershell
+& { $ErrorActionPreference='Stop'; Invoke-WebRequest https://github.com/1222hxy/remoteagent/releases/latest/download/ra-host-windows-amd64.zip -UseBasicParsing -OutFile ra-host.zip; Import-Module $PSHOME\Modules\Microsoft.PowerShell.Archive; Expand-Archive ra-host.zip ra-bin; .\ra-bin\ra-host.exe serve }
+```
+
+**Linux x86_64 · sh / Bash**
 
 ```sh
-curl -fLo ra-host.tgz https://github.com/1222hxy/remoteagent/releases/latest/download/ra-host-linux-amd64.tgz && tar -xzf ra-host.tgz && ./ra-bin/ra-host serve
+(u=https://github.com/1222hxy/remoteagent/releases/latest/download/ra-host-linux-amd64.tgz; command -v curl >/dev/null && curl -fLo ra-host.tgz "$u" || wget -O ra-host.tgz "$u") && tar -xzf ra-host.tgz && ./ra-bin/ra-host serve
 ```
 
 </details>
 
-命令把 `ra-host.tgz` 解压到当前目录下的 `ra-bin`，随后在前台启动。首次运行默认监听 `127.0.0.1:8942`，不自动配对，不设置开机自启。按 Ctrl+C 停止。下次进入 `ra-bin`，运行 `.\ra-host.exe serve` 或 `./ra-host serve` 即可。
+命令下载 `ra-host.zip`（Windows）或 `ra-host.tgz`（Linux），解压到当前目录下的 `ra-bin`，随后在前台启动。首次运行默认监听 `127.0.0.1:8942`，不自动配对，不设置开机自启。按 Ctrl+C 停止。下次进入 `ra-bin`，运行 `.\ra-host.exe serve` 或 `./ra-host serve` 即可。
+
+不能使用命令行下载时，可用浏览器下载 [Windows ZIP](https://ra.cocoseek.xyz/dl/win.zip) 或 [Linux TGZ](https://ra.cocoseek.xyz/dl/linux)，复制到目标机后解压，在程序所在目录启动。
 
 安装完成后可直接从下面第 2 步开始，在 `ra-bin` 目录生成配对码。跨机器连接需要另行[配置内网地址或中转](docs/network.md)。主控端的 `ractl` 在 [GitHub Releases](https://github.com/1222hxy/remoteagent/releases/latest) 的完整 ZIP 包中。
 
@@ -139,4 +155,4 @@ go test ./...
 go test -tags smoke -count=1 -run TestCLI ./tests/integration
 ```
 
-`go run ./scripts/release.go -out dist/0.2.1` 生成 Windows 和 Linux 的 AMD64 目标端 TGZ 包、完整 ZIP 包、独立的 Workers 源码包及 `dist/0.2.1/SHA256SUMS`。只在开发或部署 Worker 时需要它的工具链，参见 [Workers 说明](workers/README.md)。
+`go run ./scripts/release.go -out dist/0.2.1` 生成 Windows 和 Linux 的 AMD64 目标端 TGZ 包、Windows 目标端 ZIP 包、完整 ZIP 包、独立的 Workers 源码包及 `dist/0.2.1/SHA256SUMS`。只在开发或部署 Worker 时需要它的工具链，参见 [Workers 说明](workers/README.md)。

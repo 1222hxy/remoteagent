@@ -1,13 +1,14 @@
 # 目标端下载代理
 
-此 Worker 仅接受两个路径上的 HTTPS GET 和 HEAD 请求。它在边缘跟随 GitHub 的发布文件重定向，直接返回文件。请求参数、任意上游地址、Cookie 和授权头不会传给 GitHub。
+此 Worker 只接受下表所列路径上的 HTTPS GET 和 HEAD 请求。它在边缘跟随 GitHub 的发布文件重定向，直接返回文件。请求参数、任意上游地址、Cookie 和授权头不会传给 GitHub。
 
 | 路径 | 最新正式版的固定文件名 |
 | --- | --- |
+| `/dl/win.zip` | `ra-host-windows-amd64.zip` |
 | `/dl/win` | `ra-host-windows-amd64.tgz` |
 | `/dl/linux` | `ra-host-linux-amd64.tgz` |
 
-发布新版本时，先上传两个固定名称的文件再设为 Latest。边缘节点会缓存成功的下载，更新可能需要几分钟。安装命令中的备用地址可直接访问 GitHub。
+Windows 目标端 ZIP 的根目录包含 `ra-host.exe` 和许可文件。PowerShell 直接解压到 `ra-bin`。两个 TGZ 包已包含 `ra-bin/` 路径。发布新版本时先上传上表中的全部文件，再设为 Latest。边缘节点会缓存成功的下载，更新可能需要几分钟。备用安装地址可直接访问 GitHub。
 
 ## 单独部署
 
