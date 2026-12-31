@@ -119,6 +119,9 @@ func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response 
 		})
 	}
 	if !q.Mutating() && q.Op != "lookup" {
+		if q.Op == "tools" {
+			return runTools(ctx, q)
+		}
 		return h.jobs.Do(ctx, peer, q)
 	}
 	if !p.ValidID(q.RequestID) {

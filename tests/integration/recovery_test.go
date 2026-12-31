@@ -175,6 +175,15 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 	if joins.Load() != 1 {
 		t.Fatal("expected a single reused relay connection")
 	}
+	restored, e := net.Listen("tcp", a.Address)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer restored.Close()
+	go engine.Serve(ctx, restored)
+	if probe := r.Heartbeat(ctx); probe.Error != nil || probe.Mode != "direct" || call(p.Request{Op: "status", ID: id}).Mode != "direct" {
+		t.Fatal("did not return to the restored direct path")
+	}
 	if e := engine.Revoke(ck.ID); e != nil {
 		t.Fatal(e)
 	}

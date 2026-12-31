@@ -11,7 +11,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"remoteagent/internal/config"
@@ -26,6 +28,10 @@ type Client struct {
 }
 
 func noRedirect(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+
+// ErrNotSent is only returned if the HTTP transport never obtained a
+// connection on which it could have submitted this request.
+var ErrNotSent = errors.New("尚未建立连接，请求未发送")
 
 func NewClient(k *identity.Key, pin string, r config.Route) (*Client, error) {
 	if !identity.ValidID(pin) {
@@ -77,8 +83,16 @@ func (c *Client) Call(ctx context.Context, q p.Request) (p.Response, error) {
 		return p.Response{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	var connected atomic.Bool
+	if q.Mutating() {
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+		req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
+	}
 	resp, e := c.client.Do(req)
 	if e != nil {
+		if q.Mutating() && !connected.Load() {
+			return p.Response{}, errors.Join(ErrNotSent, e)
+		}
 		return p.Response{}, e
 	}
 	defer resp.Body.Close()

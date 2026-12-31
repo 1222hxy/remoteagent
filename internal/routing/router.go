@@ -292,10 +292,10 @@ func (r *Router) Call(ctx context.Context, q p.Request) p.Response {
 	if e == nil {
 		return result
 	}
-	// Discard a failed path. Search for the original receipt, never submit
-	// another state-changing request, even if the original host restarted.
+	// When connection setup failed we can submit for the first time on
+	// the alternate path. After a possible send, only look up the receipt.
 	next, _ := r.choose(ctx, normal, first.client)
-	if q.Mutating() {
+	if q.Mutating() && !errors.Is(e, transport.ErrNotSent) {
 		if next.client == nil {
 			return p.Uncertain(q.RequestID)
 		}
@@ -311,6 +311,9 @@ func (r *Router) Call(ctx context.Context, q p.Request) p.Response {
 	}
 	result, e = r.exchange(ctx, next.client, q)
 	if e != nil {
+		if q.Mutating() && !errors.Is(e, transport.ErrNotSent) {
+			return p.Uncertain(q.RequestID)
+		}
 		return p.Fail(p.Unreachable, "备用连接也已中断")
 	}
 	return result

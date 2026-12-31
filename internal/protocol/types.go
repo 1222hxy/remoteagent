@@ -92,6 +92,10 @@ func (q Request) Mutating() bool {
 	switch q.Op {
 	case "probe", "lookup", "list", "read", "status":
 		return false
+	case "tools":
+		// All tools require explicit confirmation for any change. A query
+		// or a preview can be repeated safely on a replacement connection.
+		return q.Confirm
 	default:
 		return true
 	}
