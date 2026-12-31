@@ -41,7 +41,7 @@ func capabilities() map[string]*capability {
 	m := map[string]*capability{
 		"system":      {Actions: []string{}},
 		"hardware":    {Actions: []string{}},
-		"disk":        {Actions: []string{"usage", "large", "clean"}},
+		"disk":        {Actions: []string{"usage", "list", "large", "clean"}},
 		"process":     {Actions: []string{"list", "kill"}},
 		"software":    {Actions: []string{"list", "install", "uninstall", "update"}},
 		"network":     {Actions: []string{"interfaces", "dns", "ping"}},

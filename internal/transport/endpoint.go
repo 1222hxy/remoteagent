@@ -18,6 +18,7 @@ import (
 )
 
 type endpoint struct {
+	accepted      func()
 	url           string
 	headers       http.Header
 	host, workers bool
@@ -121,6 +122,9 @@ func (ep *endpoint) open(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 	if ep.host {
+		if ep.accepted != nil {
+			ep.accepted()
+		}
 		if err := waitForMatch(ctx, ws); err != nil {
 			ws.CloseNow()
 			return nil, err

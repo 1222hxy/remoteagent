@@ -129,7 +129,7 @@ func (c *clientCLI) attach(persistent bool) *cobra.Command {
 				if res.Error != nil {
 					return c.Print(res)
 				}
-				if !validRead(res.Status, id, off) || !res.PTY {
+				if !res.Status.ValidRead(id, off) || !res.PTY {
 					return errors.New("无法核对交互终端或读取位置")
 				}
 				if err := rawChunks(res.Status); err != nil {

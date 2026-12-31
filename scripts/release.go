@@ -63,10 +63,12 @@ func release(out string) error {
 			// Bundle sources only. Never walk node_modules or local configuration.
 			for _, name := range []string{
 				"README.md", "package.json", "package-lock.json", "tsconfig.json",
-				"cloudflare.config.ts", "src/index.ts", "test/entry.test.mjs",
+				"cloudflare.config.ts", "src/index.ts", "src/device-hub.ts", "src/mcp.ts",
+				"test/entry.test.mjs", "test/device-hub.test.mjs", "test/mcp.test.mjs",
 			} {
 				files = append(files, entry{filepath.Join("workers", name), name, 0644})
 			}
+			files = append(files, entry{"docs/mcp.md", "docs/mcp.md", 0644})
 		} else {
 			dir := filepath.Join(out, target)
 			if err := os.MkdirAll(dir, 0755); err != nil {
@@ -81,9 +83,8 @@ func release(out string) error {
 				return entry{filepath.Join(dir, name), name, 0755}
 			}
 			args := []string{"build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", dir}
-			for _, name := range []string{"ractl", "ra-host", "ra-relay"} {
+			for _, name := range []string{"remoteagent", "ractl", "ra-host", "ra-relay"} {
 				args = append(args, "./cmd/"+name)
-				files = append(files, binary(name))
 			}
 			cmd := exec.Command("go", args...)
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+arch, "GOAMD64=v1")
@@ -106,10 +107,20 @@ func release(out string) error {
 					return err
 				}
 			}
+			app := binary("remoteagent")
+			if goos == "windows" {
+				app.name = "RemoteAgent.exe"
+			}
 			files = append(files, notices...)
 			for _, name := range docs {
 				files = append(files, entry{name, filepath.ToSlash(name), 0644})
 			}
+			// Keep legacy names for scripts and the optional standalone relay.
+			legacy := append([]entry{binary("ractl"), binary("ra-host"), binary("ra-relay")}, files...)
+			if err := pack("remoteagent-cli-"+version.Current+"-"+target+".zip", legacy, writeZip); err != nil {
+				return err
+			}
+			files = append([]entry{app}, files...)
 		}
 		name := fmt.Sprintf("remoteagent-%s-%s.zip", version.Current, target)
 		if err := pack(name, files, writeZip); err != nil {
@@ -139,7 +150,12 @@ func licenses(env []string) ([]entry, error) {
 			continue
 		}
 		found := false
-		for _, name := range []string{"LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING", "NOTICE"} {
+		names := []string{"LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING", "NOTICE"}
+		// This version publishes its author and MIT notice in the README.
+		if id == "github.com/mattn/go-localereader@v0.0.1" {
+			names = append(names, "README.md")
+		}
+		for _, name := range names {
 			path := filepath.Join(dir, name)
 			if _, err := os.Stat(path); err == nil {
 				files = append(files, entry{path, "licenses/" + id + "/" + name, 0644})

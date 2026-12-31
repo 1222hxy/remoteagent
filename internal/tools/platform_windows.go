@@ -48,7 +48,7 @@ func wingetPath() (string, error) {
 
 func platformChecks(m map[string]*capability) {
 	winget, _ := wingetPath()
-	m["software"].check("winget.exe", winget)
+	m["software"].check("winget.exe", winget, "install", "uninstall", "update")
 	m["network"].check(pingExe, systemPath(pingExe), "ping")
 	m["maintenance"].check(eventLogExe, systemPath(eventLogExe), "logs")
 	m["power"].check(powerExe, systemPath(powerExe))
@@ -81,9 +81,10 @@ func query[T any](ctx context.Context, class string, namespace ...any) ([]T, err
 }
 
 func platformHardware(ctx context.Context, m map[string]any) {
+	powerStatus(m)
 	pcs, err := query[struct{ Model string }](ctx, "Win32_ComputerSystem")
 	if err != nil || len(pcs) == 0 || pcs[0].Model == "" {
-		m["model"] = missing(err)
+		metricFailure(m, "model", err)
 	} else {
 		m["model"] = pcs[0].Model
 	}
@@ -92,7 +93,7 @@ func platformHardware(ctx context.Context, m map[string]any) {
 		DesignedCapacity uint32
 	}](ctx, "BatteryStaticData", nil, "root/wmi")
 	if err != nil || len(design) == 0 {
-		m["battery_health_percent"] = missing(err)
+		metricFailure(m, "battery_health_percent", err)
 		return
 	}
 	full, err := query[struct {
@@ -100,12 +101,12 @@ func platformHardware(ctx context.Context, m map[string]any) {
 		FullChargedCapacity uint32
 	}](ctx, "BatteryFullChargedCapacity", nil, "root/wmi")
 	if err != nil || len(full) == 0 {
-		m["battery_health_percent"] = missing(err)
+		metricFailure(m, "battery_health_percent", err)
 		return
 	}
 	batteries := map[string]any{}
 	for _, d := range design {
-		batteries[d.InstanceName] = missing(nil)
+		batteries[d.InstanceName] = nil
 		for _, f := range full {
 			if d.InstanceName == f.InstanceName && d.DesignedCapacity > 0 && f.FullChargedCapacity > 0 {
 				batteries[d.InstanceName] = 100 * float64(f.FullChargedCapacity) / float64(d.DesignedCapacity)
@@ -184,12 +185,12 @@ func killProcess(ctx context.Context, pid int, start int64) error {
 var packageID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 
 func software(ctx context.Context, action, id string) (any, error) {
+	if action == "list" {
+		return installedSoftware(ctx)
+	}
 	exe, err := wingetPath()
 	if err != nil {
 		return nil, err
-	}
-	if action == "list" {
-		return command(ctx, exe, "list", "--disable-interactivity")
 	}
 	if action == "update" {
 		action = "upgrade"

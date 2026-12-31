@@ -1,0 +1,337 @@
+package tui
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+
+	"remoteagent/internal/store"
+	"remoteagent/internal/version"
+)
+
+type preference struct {
+	Language Language `json:"language"`
+	Plain    bool     `json:"plain"`
+}
+
+func loadPreference(path string, lang Language, lineMode bool) preference {
+	if lang != "" || lineMode {
+		if lang == "" {
+			lang = English
+		}
+		return preference{lang, lineMode}
+	}
+	var p preference
+	if store.Load(path, &p) != nil || (p.Language != English && p.Language != Chinese) {
+		return preference{}
+	}
+	return p
+}
+
+func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, send sender, host HostRunner) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	path := filepath.Join(dir, "tui.json")
+	pref := loadPreference(path, lang, lineMode)
+	vt := supportsVT()
+	atHome := host != nil && name == ""
+	// The host clears token variables before starting jobs. Keep the original
+	// values available to the wizard when switching roles in this window.
+	var hostTokens map[string]string
+	if host != nil {
+		hostTokens = make(map[string]string)
+		for _, key := range hostTokenEnv {
+			hostTokens[key] = os.Getenv(key)
+		}
+	}
+	if host != nil && pref.Language == "" {
+		pref.Language = Chinese
+		if !vt {
+			pref.Language = English
+		}
+	}
+	choose := pref.Language == ""
+	var notice string
+	for ctx.Err() == nil {
+		if choose {
+			next, err := pick(ctx, pref, vt)
+			if err != nil {
+				return err
+			}
+			if next.Language == "" {
+				if host == nil {
+					return nil
+				}
+				atHome = true
+			} else {
+				pref = next
+				if store.Save(path, pref) != nil {
+					notice = pref.Language.Text("无法保存偏好，本次选择仅在当前窗口有效。", "Could not save preference. Using it for this window only.")
+				}
+			}
+			choose = false
+		}
+		simple := !vt || pref.Plain
+		w := wizard{Language: pref.Language, ctx: ctx, dir: dir, simple: simple, hostTokens: hostTokens}
+		t := pref.Language.Text
+		if atHome {
+			idx, err := menu(ctx, simple, t("选择这台电脑的角色", "Choose this computer's role"), []string{
+				t("主控端    控制其他设备", "Controller   Manage another device"),
+				t("被控端    直连、中转或 ChatGPT MCP", "Host         Direct, relay or ChatGPT MCP"),
+				t("语言与兼容模式 / Language", "Language and console mode"),
+				t("退出", "Quit"),
+			}, notice)
+			notice = ""
+			if err != nil {
+				return err
+			}
+			switch idx {
+			case 0:
+				atHome = false
+				name = ""
+			case 1:
+				if err := w.hostConsole(host); err != nil {
+					notice = t("被控端提示", "Host") + " | " + err.Error()
+				}
+				continue
+			case 2:
+				choose = true
+				continue
+			default:
+				return nil
+			}
+		}
+		m := newModel(ctx, name, pref.Language, send)
+		m.unified = host != nil
+		if notice != "" {
+			m.print("%s", notice)
+			notice = ""
+		}
+		var err error
+		if simple {
+			err = m.runLines(os.Stdin, os.Stdout)
+		} else {
+			_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithAltScreen()).Run()
+		}
+		if err != nil {
+			return err
+		}
+		name = m.target.Name
+		switch {
+		case m.changeLanguage:
+			choose = true
+		case m.back:
+			atHome = true
+		case m.pair:
+			name, notice = w.pairDevice(send)
+		case m.routes:
+			notice = w.configureRoutes(m.target, send)
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+type picker struct {
+	index, width, height int
+	ok                   bool
+	title, note          string
+	labels               []string
+	refresh              func() string
+}
+
+var choices = []struct {
+	label string
+	mode  preference
+}{
+	{"中文 (Chinese)", preference{Chinese, false}},
+	{"English (ASCII)", preference{English, false}},
+	{"English (legacy console, no ANSI)", preference{English, true}},
+}
+
+func pick(ctx context.Context, current preference, vt bool) (preference, error) {
+	p := &picker{title: "选择语言 / Language", note: "记住本次选择 / Change later with /lang"}
+	for i, c := range choices {
+		if c.mode == current {
+			p.index = i
+		}
+		p.labels = append(p.labels, c.label)
+	}
+	if !vt || current.Plain {
+		p.title = "Language / Console mode"
+		p.labels[0] = "Chinese"
+		p.note = "Change later with /lang"
+		if !vt {
+			p.note = "Full screen unavailable. Using line mode."
+		}
+	}
+	idx, err := p.run(ctx, !vt || current.Plain)
+	if err != nil || idx < 0 {
+		return preference{}, err
+	}
+	return choices[idx].mode, nil
+}
+
+func menu(ctx context.Context, simple bool, title string, labels []string, note string) (int, error) {
+	p := &picker{title: title, labels: labels, note: note}
+	return p.run(ctx, simple)
+}
+
+func (m *picker) run(ctx context.Context, simple bool) (int, error) {
+	m.width, m.height = 80, 24
+	if m.refresh != nil {
+		m.note = m.refresh()
+	}
+	if simple {
+		fmt.Println("\nRemoteAgent | " + m.title)
+		for i, label := range m.labels {
+			fmt.Printf("  %d. %s\n", i+1, label)
+		}
+		if m.note != "" {
+			fmt.Println(plain(m.note))
+		}
+		if m.refresh != nil {
+			stop := m.watchNote(ctx, os.Stdout)
+			defer stop()
+		}
+		in := bufio.NewScanner(os.Stdin)
+		for ctx.Err() == nil {
+			if len(m.labels) == 1 {
+				fmt.Print("1 / Q > ")
+			} else {
+				fmt.Printf("1-%d / Q > ", len(m.labels))
+			}
+			if !in.Scan() {
+				if err := in.Err(); err != nil {
+					return -1, err
+				}
+				return -1, io.EOF
+			}
+			v := strings.TrimSpace(in.Text())
+			if strings.EqualFold(v, "q") {
+				return -1, nil
+			}
+			if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= len(m.labels) {
+				return n - 1, nil
+			}
+		}
+		return -1, ctx.Err()
+	}
+	if _, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithAltScreen()).Run(); err != nil {
+		return -1, err
+	}
+	if !m.ok {
+		return -1, nil
+	}
+	return m.index, nil
+}
+
+type refreshNote struct{}
+
+// Keep line-mode connection notices current even while Scan waits for input.
+// Only print changed lines so static addresses and fingerprints stay put.
+func (m *picker) watchNote(parent context.Context, out io.Writer) func() {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		previous := strings.Split(plain(m.note), "\n")
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				next := strings.Split(plain(m.refresh()), "\n")
+				for i, line := range next {
+					if line != "" && (i >= len(previous) || line != previous[i]) {
+						fmt.Fprintln(out, "\n"+line)
+					}
+				}
+				previous = next
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+func (m *picker) Init() tea.Cmd {
+	if m.refresh == nil {
+		return nil
+	}
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return refreshNote{} })
+}
+
+func (m *picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch v := msg.(type) {
+	case refreshNote:
+		m.note = m.refresh()
+		return m, m.Init()
+	case tea.WindowSizeMsg:
+		m.width, m.height = max(2, v.Width), max(1, v.Height)
+	case tea.KeyMsg:
+		n := len(m.labels)
+		switch key := v.String(); key {
+		case "esc", "ctrl+c", "q", "Q":
+			return m, tea.Quit
+		case "up":
+			m.index = (m.index + n - 1) % n
+		case "down", "tab":
+			m.index = (m.index + 1) % n
+		case "enter":
+			m.ok = true
+			return m, tea.Quit
+		default:
+			if len(key) == 1 && key[0] >= '1' && key[0] <= '9' && int(key[0]-'1') < n {
+				m.index = int(key[0] - '1')
+				m.ok = true
+				return m, tea.Quit
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m *picker) View() string {
+	title := " RemoteAgent v" + version.Current + " "
+	width := max(len(title)+6, min(74, m.width-1))
+	border := func(label string) string {
+		return accent.Render("+--" + label + strings.Repeat("-", width-4-len(label)) + "+")
+	}
+	row := func(s string) string {
+		s = ansi.Truncate(s, width-2, "...")
+		return accent.Render("|") + s + strings.Repeat(" ", max(0, width-2-ansi.StringWidth(s))) + accent.Render("|")
+	}
+	rows := []string{border(title), row(""), row("   " + m.title), row("")}
+	visible := min(len(m.labels), max(1, m.height-9))
+	first := max(0, m.index-visible+1)
+	for i := first; i < first+visible; i++ {
+		label := fmt.Sprintf("%d. %s", i+1, m.labels[i])
+		if i == m.index {
+			rows = append(rows, row(selected.Render(" > "+label)))
+		} else {
+			rows = append(rows, row("   "+label))
+		}
+	}
+	rows = append(rows, row(""), border(""), muted.Render(" Up/Down + Enter  |  Esc / Q"))
+	if m.note != "" {
+		rows = append(rows, "", ansi.Hardwrap(plain(m.note), max(1, m.width-1), true))
+	}
+	for i, s := range rows {
+		if !strings.Contains(s, "\n") {
+			rows[i] = ansi.Truncate(s, m.width-1, "")
+		}
+	}
+	return strings.Join(rows, "\n")
+}

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -31,6 +32,7 @@ type Host struct {
 		Max    int    `json:"max_jobs"`
 	} `json:"sessions"`
 }
+
 type Controller struct {
 	Version int `json:"version"`
 	Manager struct {
@@ -126,7 +128,12 @@ func LoadController(dir, custom string) (Controller, error) {
 }
 func LoadHost(dir, custom string) (Host, error) {
 	h := DefaultHost()
-	if err := load(dir, custom, "host.json", &h); err != nil {
+	// Accept legacy configurations without retaining or advertising old commands.
+	input := struct {
+		*Host
+		LegacyTasks json.RawMessage `json:"mcp_tasks"`
+	}{Host: &h}
+	if err := load(dir, custom, "host.json", &input); err != nil {
 		return h, err
 	}
 	_, err := h.Limits()
@@ -173,6 +180,8 @@ type Device struct {
 
 var nameRE = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
 var envRE = regexp.MustCompile("^RA_[A-Z0-9_]+$")
+
+func ValidName(s string) bool { return nameRE.MatchString(s) }
 
 func (r Route) Legs() []Route {
 	var paths []Route
@@ -226,11 +235,15 @@ func (r Route) Validate() error {
 		}
 		return nil
 	}
-	u, err := url.Parse(r.Relay)
+	return ValidateRelayURL(r.Relay, r.Kind != "workers")
+}
+
+func ValidateRelayURL(raw string, allowLoopback bool) error {
+	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") ||
-		strings.ContainsAny(r.Relay, "?#") || (u.EscapedPath() != "" && u.EscapedPath() != "/") ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && r.Kind != "workers" && net.ParseIP(u.Hostname()).IsLoopback())) {
-		return fmt.Errorf("中转入口使用 HTTPS 地址，HTTP 仅限 Web API 回环测试")
+		strings.ContainsAny(raw, "?#") || (u.EscapedPath() != "" && u.EscapedPath() != "/") ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && allowLoopback && net.ParseIP(u.Hostname()).IsLoopback())) {
+		return fmt.Errorf("中转入口使用 HTTPS 地址，HTTP 仅限 IP 回环测试")
 	}
 	if port := u.Port(); port != "" {
 		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {

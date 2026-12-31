@@ -12,11 +12,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"os"
 	"sync/atomic"
 	"time"
 
 	"remoteagent/internal/config"
+	"remoteagent/internal/credential"
 	"remoteagent/internal/identity"
 	p "remoteagent/internal/protocol"
 )
@@ -34,6 +34,10 @@ func noRedirect(_ *http.Request, _ []*http.Request) error { return http.ErrUseLa
 var ErrNotSent = errors.New("尚未建立连接，请求未发送")
 
 func NewClient(k *identity.Key, pin string, r config.Route) (*Client, error) {
+	return NewClientIn("", k, pin, r)
+}
+
+func NewClientIn(dir string, k *identity.Key, pin string, r config.Route) (*Client, error) {
 	if !identity.ValidID(pin) {
 		return nil, identity.ErrIdentity
 	}
@@ -46,7 +50,8 @@ func NewClient(k *identity.Key, pin string, r config.Route) (*Client, error) {
 	var ep *endpoint
 	var setup error
 	if r.Relay != "" {
-		ep, setup = newEndpoint(r, pin, k.ID, os.Getenv(r.TokenEnv), false)
+		token := credential.Load(dir, credential.Scope("controller", r.Kind, r.Relay, pin), r.TokenEnv)
+		ep, setup = newEndpoint(r, pin, k.ID, token, false)
 	}
 	t := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

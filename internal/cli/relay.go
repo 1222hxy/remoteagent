@@ -13,6 +13,8 @@ import (
 )
 
 type relayOptions struct {
+	token      func(string) string
+	report     func(string, error)
 	controller string
 	direct     bool
 	choices    []config.Route
@@ -51,6 +53,7 @@ func (s *relayOptions) prepare(cmd *cobra.Command) error {
 		}
 		s.routes = append(s.routes, r)
 	}
+	s.direct = cmd.Flags().Changed("listen")
 	if len(s.routes) == 0 {
 		if s.controller != "" {
 			return errors.New("请指定要主动连接的中转入口")
@@ -59,10 +62,6 @@ func (s *relayOptions) prepare(cmd *cobra.Command) error {
 	}
 	if s.controller != "" && !identity.ValidID(s.controller) {
 		return errors.New("--controller 需要 ractl device id 返回的完整主控指纹")
-	}
-	s.direct = cmd.Flags().Changed("listen")
-	if !s.direct && cmd.Flags().Changed("advertise") {
-		return errors.New("公告直连地址时请显式指定 --listen")
 	}
 	return nil
 }

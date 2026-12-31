@@ -4,6 +4,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -85,11 +86,14 @@ type job struct {
 	mu         sync.Mutex
 	stdin      sync.Mutex
 	proc       *terminal.Process
+	cancel     context.CancelFunc
+	result     json.RawMessage
 	event      chan struct{}
 	done       chan struct{}
 	st         p.Status
 	log        history
 	lastAccess time.Time
+	finished   time.Time
 	stopping   string
 	// A user can explicitly mark a persistent prompt as idle on detach.
 	idle bool
@@ -127,7 +131,7 @@ func (j *job) response() p.Response {
 	s := j.snapshot()
 	return p.Response{Version: 1, Status: &s}
 }
-func (m *Manager) finish(j *job, state string, code int, err error) p.Response {
+func (m *Manager) finish(j *job, state string, code int, err error, result *p.Response) p.Response {
 	// Wait has closed the process descriptors. Publish the last input
 	// acknowledgement before publishing the final status.
 	j.stdin.Lock()
@@ -139,6 +143,20 @@ func (m *Manager) finish(j *job, state string, code int, err error) p.Response {
 	if j.stopping != "" {
 		state = j.stopping
 	}
+	// A stop can race the last instruction of a tool. Publish either the
+	// result or its terminal error together with the final state.
+	if result != nil {
+		switch state {
+		case "terminated":
+			j.st.ToolError = p.Fail(p.Cancelled, "后台任务已取消").Error
+		case "timeout":
+			j.st.ToolError = p.Fail(p.Timeout, "后台任务超过执行时限").Error
+		case "failed":
+			j.st.ToolError = result.Error
+		case "exited":
+			j.result = result.Data
+		}
+	}
 	j.st.State = state
 	if err != nil {
 		j.st.Reason = err.Error()
@@ -149,7 +167,8 @@ func (m *Manager) finish(j *job, state string, code int, err error) p.Response {
 	j.proc = nil
 	m.active--
 	now := time.Now()
-	size := cap(j.log.buf) + cap(j.log.tags) + len(j.st.Reason)
+	j.finished = now
+	size := cap(j.log.buf) + cap(j.log.tags) + len(j.st.Reason) + cap(j.result)
 	m.completed = append(m.completed, completion{id: j.st.ID(), at: now, bytes: size})
 	m.resultBytes += size
 	m.trim(now)
@@ -190,6 +209,9 @@ func (j *job) stopLocked(why string) error {
 	if j.st.Done() || j.stopping != "" {
 		return nil
 	}
+	if j.cancel != nil {
+		j.cancel()
+	}
 	if j.proc != nil {
 		if err := j.proc.Kill(); err != nil {
 			return err
@@ -198,6 +220,23 @@ func (j *job) stopLocked(why string) error {
 	// A shutdown racing Start will be honored as soon as the handle exists.
 	j.stopping = why
 	return nil
+}
+
+func (m *Manager) reserve(ctx context.Context, j *job) p.Response {
+	m.mu.Lock()
+	if m.active >= m.limits.MaxJobs || m.closed {
+		m.mu.Unlock()
+		return p.Fail(p.Busy, "目标机达到并发任务上限或正在关闭")
+	}
+	if ctx.Err() != nil {
+		m.mu.Unlock()
+		return p.Fail(p.Cancelled, "启动前请求已取消")
+	}
+	m.jobs[j.st.ID()] = j
+	m.active++
+	m.mu.Unlock()
+
+	return p.Response{}
 }
 
 func (m *Manager) start(ctx context.Context, owner string, q p.Request) p.Response {
@@ -214,28 +253,19 @@ func (m *Manager) start(ctx context.Context, owner string, q p.Request) p.Respon
 	id := p.NewID()
 	now := time.Now()
 	j := &job{owner: owner, done: make(chan struct{}), lastAccess: now, log: history{capacity: m.limits.Buffer, pty: q.PTY || persistent}}
-	j.st = p.Status{State: "starting", Started: now.UTC().Format(time.RFC3339Nano), PTY: j.log.pty}
+	j.st = p.Status{Tool: q.Name, State: "starting", Started: now.UTC().Format(time.RFC3339Nano), PTY: j.log.pty}
 	if persistent {
 		j.st.SessionID = id
 	} else {
 		j.st.TaskID = id
 	}
-	m.mu.Lock()
-	if m.active >= m.limits.MaxJobs || m.closed {
-		m.mu.Unlock()
-		return p.Fail(p.Busy, "目标机达到并发任务上限或正在关闭")
+	if r := m.reserve(ctx, j); r.Error != nil {
+		return r
 	}
-	if ctx.Err() != nil {
-		m.mu.Unlock()
-		return p.Fail(p.Denied, "启动前请求已取消")
-	}
-	m.jobs[id] = j
-	m.active++
-	m.mu.Unlock()
 	// Reserve a slot first. Do not block unrelated jobs or output on an OS launch.
 	proc, err := terminal.Start(terminal.Options{Args: q.Args, Dir: q.Dir, PTY: j.st.PTY, Cols: q.Cols, Rows: q.Rows}, output{j, 'o'}, output{j, 'e'})
 	if err != nil {
-		return m.finish(j, "start_failed", -1, err)
+		return m.finish(j, "start_failed", -1, err, nil)
 	}
 	if q.CloseStdin && !j.st.PTY {
 		// Deliver EOF before publishing the process for interactive input.
@@ -256,7 +286,7 @@ func (m *Manager) start(ctx context.Context, owner string, q p.Request) p.Respon
 		}
 		code, e := proc.Wait()
 		if code < 0 {
-			m.finish(j, "terminated", -1, e)
+			m.finish(j, "terminated", -1, e, nil)
 			return
 		}
 		// The process has an exit code even if a descendant retained the
@@ -264,7 +294,7 @@ func (m *Manager) start(ctx context.Context, owner string, q p.Request) p.Respon
 		if e != nil {
 			e = fmt.Errorf("主进程已退出，输出可能不完整：%w", e)
 		}
-		m.finish(j, "exited", code, e)
+		m.finish(j, "exited", code, e, nil)
 	}()
 	return resp
 }
@@ -282,6 +312,31 @@ func (m *Manager) list(owner string) p.Response {
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].Started < out[k].Started })
 	return p.OK(out)
+}
+
+// Preview copies a bounded tail without advancing a remote reader's cursor
+// or renewing the job's idle timeout. The two streams share one byte order.
+func (m *Manager) Preview(owner, id string, previous int64) (p.Status, time.Time, string, json.RawMessage, bool) {
+	m.mu.RLock()
+	j := m.jobs[id]
+	m.mu.RUnlock()
+	if j == nil || j.owner != owner {
+		return p.Status{}, time.Time{}, "", nil, false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	s := j.snapshot()
+	var tail string
+	if s.EndOffset != previous && len(j.log.buf) > 0 {
+		n := min(4096, len(j.log.buf))
+		pos := int((j.log.end - int64(n)) % int64(j.log.capacity))
+		b := make([]byte, n)
+		k := copy(b, j.log.buf[pos:])
+		copy(b[k:], j.log.buf[:n-k])
+		tail = string(b)
+	}
+	// Background results are immutable once published.
+	return s, j.finished, tail, j.result, true
 }
 
 func (j *job) read(ctx context.Context, q p.Request) p.Response {
@@ -310,6 +365,9 @@ func (j *job) read(ctx context.Context, q p.Request) p.Response {
 	}
 	r := j.response()
 	j.log.read(r.Status, q.Offset)
+	if j.st.Done() {
+		r.Data = j.result
+	}
 	return r
 }
 
@@ -344,7 +402,11 @@ func (m *Manager) Do(ctx context.Context, owner string, q p.Request) p.Response 
 		j.mu.Unlock()
 		return p.Fail(p.Conflict, "进程已经退出")
 	}
-	if j.proc == nil {
+	if j.proc == nil && j.cancel != nil && q.Op != "kill" {
+		j.mu.Unlock()
+		return p.Fail(p.Unsupported, "此任务不接受终端输入")
+	}
+	if j.proc == nil && j.cancel == nil {
 		j.mu.Unlock()
 		return p.Fail(p.Busy, "任务仍在启动")
 	}

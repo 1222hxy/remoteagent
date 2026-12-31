@@ -42,11 +42,17 @@ func (l *httpLink) exchange(ctx context.Context, action string, data []byte) ([]
 	}
 	if action == "open" {
 		if resp.StatusCode == http.StatusNoContent && l.endpoint.host {
+			if l.endpoint.accepted != nil {
+				l.endpoint.accepted()
+			}
 			return nil, errWaiting
 		}
 		l.id = resp.Header.Get("X-RA-Link")
 		if resp.StatusCode != http.StatusCreated || !p.ValidID(l.id) {
 			return nil, fmt.Errorf("无效的通道标识")
+		}
+		if l.endpoint.accepted != nil {
+			l.endpoint.accepted()
 		}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))

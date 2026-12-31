@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"remoteagent/internal/cloud"
 	"remoteagent/internal/config"
 	"remoteagent/internal/control"
 	"remoteagent/internal/discovery"
@@ -22,9 +23,15 @@ import (
 
 func Host(ctx context.Context) int {
 	var s Settings
-	root := &cobra.Command{Use: "ra-host", Short: "在此设备运行受配对保护的 RemoteAgent 执行端", Long: "只在受信设备运行。配对即授予本账户权限，默认仅在本机监听。"}
+	root := hostCommand(ctx, &s)
 	s.Flags(root)
-	var listen string
+	root.AddCommand(s.updateCommand())
+	return s.Execute(ctx, root)
+}
+
+func hostCommand(ctx context.Context, s *Settings) *cobra.Command {
+	root := &cobra.Command{Use: "ra-host", Short: "在此设备运行受配对保护的 RemoteAgent 执行端", Long: "只在受信设备运行。配对即授予本账户权限，默认仅在本机监听。"}
+	var listen, mcpURL, name string
 	var relay relayOptions
 	var advertise bool
 	serve := &cobra.Command{Use: "serve", Short: "运行执行端，使用已保存的配对授权", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -45,11 +52,24 @@ func Host(ctx context.Context) int {
 		if e := relay.prepare(cmd); e != nil {
 			return e
 		}
-		return s.serveHost(ctx, dir, cfg, &relay)
+		var mcp *cloud.Client
+		if cmd.Flags().Changed("mcp") || cmd.Flags().Changed("name") {
+			mcp, e = cloud.New(mcpURL, name, os.Getenv(cloud.TokenEnv))
+			if e != nil {
+				return e
+			}
+		}
+		if (mcp != nil || len(relay.routes) != 0) && !relay.direct && cmd.Flags().Changed("advertise") {
+			return errors.New("公告直连地址时请显式指定 --listen")
+		}
+		autoUpdate(ctx)
+		return s.serveHost(ctx, dir, cfg, &relay, mcp)
 	}}
-	serve.Long = "配对授权持续到撤销，启动无需交互。仅直连时默认监听 127.0.0.1:8942。启用中转时如需同时直连，请显式指定 --listen。"
-	serve.Example = "  ra-host serve --webapi https://relay.example.com\n  ra-host serve --listen 127.0.0.1:8942 --ssh ssh://relay"
-	serve.Flags().StringVar(&listen, "listen", "", "直连监听 IP:端口，中转时默认不监听")
+	serve.Long = "配对授权持续到撤销，启动无需交互。MCP 独立于主控配对，启动 MCP 即授予受信 Worker 以当前账户执行命令、截图及读写文件的权限。仅直连时默认监听 127.0.0.1:8942。启用中转或 MCP 时如需同时直连，请显式指定 --listen。"
+	serve.Example = "  ra-host serve --webapi https://relay.example.com\n  ra-host serve --listen 127.0.0.1:8942 --ssh ssh://relay\n  ra-host serve --mcp https://worker.example.com --name home-pc"
+	serve.Flags().StringVar(&listen, "listen", "", "直连监听 IP:端口，启用中转或 MCP 时默认不监听")
+	serve.Flags().StringVar(&mcpURL, "mcp", "", "主动连接 MCP Worker 的 HTTPS 根地址，令牌取自 "+cloud.TokenEnv)
+	serve.Flags().StringVar(&name, "name", "", "与 --mcp 同用的唯一设备别名")
 	serve.Flags().BoolVar(&advertise, "advertise", false, "在指定私网接口上公布 RemoteAgent 服务")
 	relay.flags(serve)
 	root.AddCommand(serve)
@@ -111,7 +131,7 @@ func Host(ctx context.Context) int {
 			return s.Print(admin(key, g, func(v string) error { return g.Set(v, false) }, a))
 		}})
 	}
-	return s.Execute(ctx, root)
+	return root
 }
 
 func admin(key *identity.Key, g *identity.Grants, revoke func(string) error, a control.Command) p.Response {
@@ -145,7 +165,19 @@ func admin(key *identity.Key, g *identity.Grants, revoke func(string) error, a c
 	return p.OK(map[string]any{"controller": peer, "authorized": g.Contains(peer)})
 }
 
-func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host, relay *relayOptions) error {
+func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host, relay *relayOptions, mcp *cloud.Client) error {
+	return runHost(parent, dir, cfg, relay, mcp, func(startup map[string]any, _ *identity.Grants, _ host.ActivitySource) error {
+		if err := s.Print(p.OK(startup)); err != nil {
+			return err
+		}
+		if !s.JSON && !s.JSONL {
+			fmt.Fprintln(os.Stderr, "配对授予当前账户的完整权限。按 Ctrl+C 停止执行端。")
+		}
+		return nil
+	})
+}
+
+func runHost(parent context.Context, dir string, cfg config.Host, relay *relayOptions, mcp *cloud.Client, ready func(map[string]any, *identity.Grants, host.ActivitySource) error) error {
 	limits, e := cfg.Limits()
 	if e != nil {
 		return e
@@ -183,7 +215,7 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var listeners []net.Listener
-	if controller == "" || relay.direct {
+	if (controller == "" && mcp == nil) || relay.direct {
 		direct, e := net.Listen("tcp", cfg.Listen)
 		if e != nil {
 			return e
@@ -200,8 +232,16 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 		listeners = append(listeners, direct)
 	}
 	if controller != "" {
-		meeting, e := transport.Meet(ctx, key.ID, controller, relay.routes, func(kind string, err error) {
-			fmt.Fprintf(os.Stderr, "%s 中转连接异常，%v\n", kind, err)
+		token := relay.token
+		if token == nil {
+			token = os.Getenv
+		}
+		meeting, e := transport.MeetWithTokens(ctx, key.ID, controller, relay.routes, token, func(kind string, err error) {
+			if relay.report != nil {
+				relay.report(kind, err)
+			} else if err != nil {
+				fmt.Fprintf(os.Stderr, "%s 中转连接异常，%v\n", kind, err)
+			}
 		})
 		if e != nil {
 			return e
@@ -214,11 +254,42 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 		}
 		startup["relays"] = channels
 	}
-	// Credentials for the relay never belong in a remote task's environment.
-	for _, name := range []string{"RA_HOST_TOKEN", "RA_RELAY_TOKEN", "RA_LAN_HOST_TOKEN", "RA_SSH_HOST_TOKEN", "RA_WORKERS_HOST_TOKEN"} {
+	// Remove credentials before any transport can start a task.
+	for _, name := range []string{"RA_HOST_TOKEN", "RA_RELAY_TOKEN", "RA_LAN_HOST_TOKEN", "RA_SSH_HOST_TOKEN", "RA_WORKERS_HOST_TOKEN", cloud.TokenEnv} {
 		if err := os.Unsetenv(name); err != nil {
 			return err
 		}
+	}
+	var activity host.ActivitySource
+	if mcp != nil {
+		engine.EnableAudit(dir)
+		if relay.report != nil {
+			activity = engine.WatchMCP()
+		}
+		startup["mcp_name"] = mcp.Name()
+		startup["mcp_control"] = mcp.Control()
+		if mcp.Control() && relay.report == nil {
+			fmt.Fprintln(os.Stderr, "MCP 远程控制已开启：允许以当前账户执行任意命令、截图及读写文件")
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mcp.Run(ctx, func(call context.Context, data []byte) []byte {
+				return engine.MCP(call, mcp.Control(), data)
+			}, func(err error) {
+				if relay.report != nil {
+					relay.report("mcp", err)
+				} else if err == nil {
+					fmt.Fprintf(os.Stderr, "MCP 设备 %s 已连接\n", mcp.Name())
+				} else {
+					fmt.Fprintf(os.Stderr, "MCP 连接异常，将自动重试，%v\n", err)
+				}
+			})
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
 	}
 	ended := make(chan error, len(listeners)+1)
 	for _, l := range listeners {
@@ -238,11 +309,8 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 			return result
 		})
 	}()
-	if err := s.Print(p.OK(startup)); err != nil {
+	if err := ready(startup, grants, activity); err != nil {
 		return err
-	}
-	if !s.JSON {
-		fmt.Fprintln(os.Stderr, "配对授予当前账户的完整权限。可用 ra-host stop 停止执行端。")
 	}
 	select {
 	case <-ctx.Done():

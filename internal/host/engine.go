@@ -28,13 +28,17 @@ type receipt struct {
 	response p.Response
 }
 type Engine struct {
-	Key      *identity.Key
-	Grants   *identity.Grants
-	jobs     *session.Manager
-	limits   session.Limits
-	launch   sync.RWMutex // Revocation is a barrier for process admission.
-	mu       sync.Mutex
-	receipts map[string]*receipt
+	Key       *identity.Key
+	Grants    *identity.Grants
+	jobs      *session.Manager
+	activity  *activityLog
+	software  softwareCache
+	audit     *auditLog
+	fileWrite sync.Mutex
+	limits    session.Limits
+	launch    sync.RWMutex // Revocation is a barrier for process admission.
+	mu        sync.Mutex
+	receipts  map[string]*receipt
 	// All configured paths share the same controller pin and revocation state.
 	controller string
 	revoked    atomic.Bool
@@ -58,7 +62,12 @@ func NewPinned(k *identity.Key, g *identity.Grants, limits session.Limits, contr
 func (h *Engine) permitted(peer string) bool {
 	return h.controller == "" || (h.controller == peer && !h.revoked.Load())
 }
-func (h *Engine) Close() { h.jobs.Close() }
+func (h *Engine) Close() {
+	h.jobs.Close()
+	if h.audit != nil {
+		h.audit.close()
+	}
+}
 func (h *Engine) Collect(ctx context.Context) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
@@ -122,6 +131,20 @@ func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response 
 		}
 		return h.jobs.Do(ctx, peer, q)
 	}
+	return h.withReceipt(ctx, peer, q, func() p.Response {
+		if ctx.Err() != nil || !h.permitted(peer) || !h.Grants.Contains(peer) {
+			return p.Fail(p.Denied, "连接已关闭或授权已撤销")
+		}
+		if q.Op == "tools" {
+			return runTools(ctx, q)
+		}
+		return h.jobs.Do(ctx, peer, q)
+	})
+}
+
+// withReceipt deduplicates a mutation for one owner. The caller supplies
+// both the operation and its admission check, run under the launch barrier.
+func (h *Engine) withReceipt(ctx context.Context, peer string, q p.Request, execute func() p.Response) p.Response {
 	if !p.ValidID(q.RequestID) {
 		return p.Fail(p.Invalid, "需要有效的 request_id")
 	}
@@ -162,14 +185,7 @@ func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response 
 		h.launch.RLock()
 		defer h.launch.RUnlock()
 	}
-	var res p.Response
-	if ctx.Err() != nil || !h.permitted(peer) || !h.Grants.Contains(peer) {
-		res = p.Fail(p.Denied, "连接已关闭或授权已撤销")
-	} else if q.Op == "tools" {
-		res = runTools(ctx, q)
-	} else {
-		res = h.jobs.Do(ctx, peer, q)
-	}
+	res := execute()
 	// Never memoize large outputs from ordinary read-only tools.
 	saved := res
 	if len(saved.Data) > 4096 {
@@ -191,10 +207,8 @@ func runTools(ctx context.Context, q p.Request) p.Response {
 	switch {
 	case errors.Is(err, tools.ErrConfirmationRequired):
 		return p.Fail(p.Confirmation, "%s", err)
-	case errors.Is(err, tools.ErrUnsupported):
-		return p.Fail(p.Unsupported, "%s", err)
 	case err != nil:
-		return p.Fail(p.Failure, "%s", err)
+		return p.Fail(tools.ErrorCode(err), "%s", err)
 	}
 	return p.OK(payload)
 }

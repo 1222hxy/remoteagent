@@ -35,6 +35,9 @@ type Router struct {
 }
 
 func New(c config.Controller, d config.Device, k *identity.Key) (*Router, error) {
+	return NewIn("", c, d, k)
+}
+func NewIn(dir string, c config.Controller, d config.Device, k *identity.Key) (*Router, error) {
 	if err := d.Validate(); err != nil {
 		return nil, err
 	}
@@ -55,7 +58,7 @@ func New(c config.Controller, d config.Device, k *identity.Key) (*Router, error)
 				continue
 			}
 			for _, leg := range route.Legs() {
-				cl, err := transport.NewClient(k, d.Pin, leg)
+				cl, err := transport.NewClientIn(dir, k, d.Pin, leg)
 				if err != nil {
 					return nil, err
 				}

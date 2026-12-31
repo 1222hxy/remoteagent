@@ -236,24 +236,6 @@ func (c *clientCLI) retryRead(ctx context.Context, dev string, q p.Request, onRe
 	return res
 }
 
-// Advance only across the bytes in the reply or an explicit cache gap.
-func validRead(s *p.Status, id string, offset int64) bool {
-	if s == nil || s.ID() != id || s.State == "" || s.NextOffset < s.FirstOffset || s.NextOffset > s.EndOffset {
-		return false
-	}
-	start := s.NextOffset
-	for _, chunk := range s.Chunks {
-		start -= int64(len(chunk.Data))
-	}
-	if start < s.FirstOffset || (start == s.NextOffset && start < s.EndOffset) {
-		return false
-	}
-	if s.Gap {
-		return start == s.FirstOffset && offset < start
-	}
-	return offset < 0 || offset == start
-}
-
 func resumeHint(dev, id string, offset int64, persistent bool) string {
 	action := "task logs"
 	if persistent {
@@ -283,7 +265,7 @@ func (c *clientCLI) stream(ctx context.Context, dev, id string, offset int64, fo
 		interrupted := ctx.Err() != nil
 		if interrupted {
 			result = p.Fail(p.Failure, "已停止本地读取，未发送远端终止请求")
-		} else if result.Error == nil && !validRead(result.Status, id, offset) {
+		} else if result.Error == nil && !result.Status.ValidRead(id, offset) {
 			result = p.Fail(p.Failure, "无法核对目标任务或读取位置")
 		}
 		if started != nil {

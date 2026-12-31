@@ -4,24 +4,140 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
+	"remoteagent/internal/cloud"
 	"remoteagent/internal/config"
 	"remoteagent/internal/control"
+	"remoteagent/internal/host"
+	"remoteagent/internal/identity"
 	p "remoteagent/internal/protocol"
+	"remoteagent/internal/tui"
 )
 
 func Controller(ctx context.Context) int {
+	return controllerCLI(ctx, false)
+}
+
+func RemoteAgent(ctx context.Context) int {
+	return controllerCLI(ctx, true)
+}
+
+func controllerCLI(ctx context.Context, unified bool) int {
+	// The controller can open its console directly when launched from Explorer.
+	cobra.MousetrapHelpText = ""
 	c := &clientCLI{}
-	root := &cobra.Command{Use: "ractl", Short: "RemoteAgent · 管理已配对的 Windows 与 Linux 终端", Example: `  ractl device pair build-box --address 127.0.0.1:8942
+	root := &cobra.Command{Use: "ractl", Short: "RemoteAgent · 管理已配对的 Windows 与 Linux 终端", Example: `  ractl tui
+  ractl device pair build-box --address 127.0.0.1:8942
   ractl task run build-box -- whoami
   ractl session open build-box --json
   ractl tools system build-box --json`}
 	c.Flags(root)
+	root.AddCommand(c.updateCommand())
 	root.PersistentFlags().BoolVar(&c.JSONL, "jsonl", false, "以逐行 JSON 输出事件")
 	root.MarkFlagsMutuallyExclusive("json", "jsonl")
 	root.AddCommand(c.managerCommand(), c.devices(), c.routes(), c.work(false), c.work(true), c.tools(), c.requests())
+	hostHome := func() string {
+		if c.Home == "" {
+			return ""
+		}
+		return filepath.Join(c.Home, "host")
+	}
+	if unified {
+		root.Use = "RemoteAgent"
+		root.Short = "RemoteAgent · 选择主控端或被控端 / Controller or host"
+		root.Example = "  RemoteAgent\n  RemoteAgent host serve\n  RemoteAgent device list"
+		h := hostCommand(ctx, &c.Settings)
+		h.Use = "host"
+		h.PersistentPreRun = func(*cobra.Command, []string) { c.Home = hostHome() }
+		root.AddCommand(h)
+	}
+	var lang string
+	var plain bool
+	interactive := func() bool {
+		return !c.JSON && !c.JSONL && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	}
+	console := &cobra.Command{
+		Use: "tui [name]", Short: "打开交互式控制台 / Interactive console (--lang en)", Args: cobra.MaximumNArgs(1),
+		Example: "  ractl tui --lang en\n  ractl tui build-box --lang en --plain",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			language, err := tui.ParseLanguage(lang)
+			if err != nil {
+				return err
+			}
+			if !interactive() {
+				return errors.New(language.Text("tui 需要交互终端，不支持 --json 或 --jsonl", "tui requires an interactive terminal without --json or --jsonl"))
+			}
+			var name string
+			if len(args) > 0 {
+				name = args[0]
+				if !config.ValidName(name) {
+					return errors.New(language.Text("无效的设备别名", "Invalid device alias"))
+				}
+			}
+			if err := c.prepare(); err != nil {
+				return err
+			}
+			autoUpdate(ctx)
+			var runner tui.HostRunner
+			if unified {
+				runner = func(ctx context.Context, plan tui.HostPlan, ready func(tui.HostInfo)) error {
+					dir, err := config.Directory(hostHome(), "host")
+					if err != nil {
+						return err
+					}
+					cfg, err := config.LoadHost(dir, c.Config)
+					if err != nil {
+						return err
+					}
+					if plan.Listen != "" {
+						cfg.Listen = plan.Listen
+					}
+					cfg.Advertise = false
+					relay := &relayOptions{direct: plan.Listen != "", controller: plan.Controller, report: plan.Report}
+					var mcp *cloud.Client
+					if plan.Kind == "mcp" {
+						mcp, err = cloud.New(plan.Endpoint, plan.Name, plan.Token)
+						if err != nil {
+							return err
+						}
+					} else if plan.Endpoint != "" {
+						relay.routes = []config.Route{{Kind: plan.Kind, Relay: plan.Endpoint, TokenEnv: "RA_TUI_HOST_TOKEN"}}
+						relay.token = func(string) string { return plan.Token }
+					}
+					return runHost(ctx, dir, cfg, relay, mcp, func(start map[string]any, g *identity.Grants, activity host.ActivitySource) error {
+						address, _ := start["listen"].(string)
+						info := tui.HostInfo{Address: address, Fingerprint: start["fingerprint"].(string), Issue: g.Issue, Peers: g.List, Activity: activity}
+						if mcp != nil {
+							info.Latency = mcp.Latency
+						}
+						ready(info)
+						return nil
+					})
+				}
+			}
+			return tui.Run(cmd.Context(), c.dir, name, language, plain, c.send, runner)
+		},
+	}
+	displayFlags := console.Flags()
+	if unified {
+		displayFlags = root.PersistentFlags()
+		console.Example = "  RemoteAgent\n  RemoteAgent tui build-box --lang en"
+	}
+	displayFlags.StringVar(&lang, "lang", "", "界面语言 / Language: zh, en (RA_TUI_LANG)")
+	displayFlags.BoolVar(&plain, "plain", false, "兼容模式 / Line mode without ANSI for older consoles")
+	root.AddCommand(console)
+	root.Args = cobra.NoArgs
+	root.RunE = func(cmd *cobra.Command, args []string) error {
+		if !interactive() {
+			return cmd.Help()
+		}
+		return console.RunE(cmd, args)
+	}
 	root.AddCommand(&cobra.Command{Use: "config", Short: "读取并校验主控端配置", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if err := c.prepare(); err != nil {
 			return err

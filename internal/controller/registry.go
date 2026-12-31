@@ -14,6 +14,7 @@ import (
 
 	"remoteagent/internal/config"
 	"remoteagent/internal/control"
+	"remoteagent/internal/credential"
 	"remoteagent/internal/discovery"
 	"remoteagent/internal/identity"
 	p "remoteagent/internal/protocol"
@@ -62,7 +63,7 @@ func New(dir, file string, cfg config.Controller, cancel context.CancelFunc) (*M
 		if err := m.available(d); err != nil {
 			return nil, err
 		}
-		router, e := routing.New(cfg, d, key)
+		router, e := routing.NewIn(dir, cfg, d, key)
 		if e != nil {
 			return nil, e
 		}
@@ -119,6 +120,13 @@ func (m *Manager) update(name string, d *device) (*device, error) {
 		}
 		return d, e
 	}
+	if prev != nil {
+		for _, old := range prev.cfg.Routes {
+			if credential.Saved(old.TokenEnv) && (d == nil || !slices.ContainsFunc(d.cfg.Routes, func(r config.Route) bool { return r.TokenEnv == old.TokenEnv })) {
+				_ = credential.Remove(m.dir, old.TokenEnv)
+			}
+		}
+	}
 	return prev, nil
 }
 
@@ -146,7 +154,7 @@ func (m *Manager) add(ctx context.Context, q control.Command) p.Response {
 		delete(m.adding, d.Name)
 		m.mu.Unlock()
 	}()
-	router, e := routing.New(m.cfg, d, m.key)
+	router, e := routing.NewIn(m.dir, m.cfg, d, m.key)
 	if e != nil {
 		return p.Fail(p.Invalid, "%v", e)
 	}
@@ -183,6 +191,9 @@ func (m *Manager) modify(q control.Command) p.Response {
 	if old == nil {
 		return p.Fail(p.Missing, "设备未登记")
 	}
+	if q.Pin != "" && q.Pin != old.cfg.Pin {
+		return p.Fail(p.Conflict, "设备身份已更改，请重新选择设备")
+	}
 	d := old.cfg
 	d.Routes = slices.Clone(d.Routes)
 	switch q.Action {
@@ -200,7 +211,7 @@ func (m *Manager) modify(q control.Command) p.Response {
 	case "route-lock":
 		d.Mode = q.Value
 	}
-	r, err := routing.New(m.cfg, d, m.key)
+	r, err := routing.NewIn(m.dir, m.cfg, d, m.key)
 	if err != nil {
 		return p.Fail(p.Invalid, "%v", err)
 	}
@@ -309,6 +320,10 @@ func (m *Manager) Handle(ctx context.Context, q control.Command) p.Response {
 	}
 	if item == nil {
 		return p.Fail(p.Missing, "未登记目标设备 %q", q.Device)
+	}
+	// An interactive selection can outlive the registration of this alias.
+	if q.Pin != "" && q.Pin != item.cfg.Pin {
+		return p.Fail(p.Conflict, "设备指纹已变更，请重新选择设备并核对身份")
 	}
 	switch q.Action {
 	case "show":

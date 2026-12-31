@@ -29,12 +29,23 @@ func (meetingAddr) Network() string { return "remoteagent" }
 func (meetingAddr) String() string  { return "local session" }
 
 func Meet(parent context.Context, hostID, controllerID string, routes []config.Route, report func(string, error)) (*Meeting, error) {
+	return MeetWithTokens(parent, hostID, controllerID, routes, os.Getenv, func(kind string, err error) {
+		if report != nil && err != nil {
+			report(kind, err)
+		}
+	})
+}
+
+// MeetWithTokens also accepts credentials supplied interactively, without
+// exposing them in the host process environment. A nil error signals that
+// the relay accepted an offer, before a controller has necessarily joined.
+func MeetWithTokens(parent context.Context, hostID, controllerID string, routes []config.Route, token func(string) string, report func(string, error)) (*Meeting, error) {
 	if !identity.ValidID(hostID) || !identity.ValidID(controllerID) || hostID == controllerID || len(routes) == 0 {
 		return nil, errors.New("需要有效的目标和主控指纹及中转入口")
 	}
 	endpoints := make([]*endpoint, 0, len(routes))
 	for _, r := range routes {
-		ep, err := newEndpoint(r, hostID, controllerID, os.Getenv(r.TokenEnv), true)
+		ep, err := newEndpoint(r, hostID, controllerID, token(r.TokenEnv), true)
 		if err != nil {
 			return nil, err
 		}
@@ -51,6 +62,8 @@ func Meet(parent context.Context, hostID, controllerID string, routes []config.R
 	}
 	return m, nil
 }
+
+func Rejected(err error) bool { return errors.Is(err, errCredentials) }
 
 func (m *Meeting) Accept() (net.Conn, error) {
 	select {
@@ -69,12 +82,20 @@ func (m *Meeting) Close() error {
 
 func (m *Meeting) offer(kind string, ep *endpoint, report func(string, error)) {
 	delay := time.Duration(0)
+	accepted := false
+	if report != nil {
+		ep.accepted = func() {
+			accepted = true
+			report(kind, nil)
+		}
+	}
 	for m.ctx.Err() == nil {
 		select {
 		case <-m.ctx.Done():
 			return
 		case m.slots <- struct{}{}:
 		}
+		accepted = false
 		c, err := ep.connect(m.ctx)
 		if err != nil {
 			<-m.slots
@@ -85,7 +106,7 @@ func (m *Meeting) offer(kind string, ep *endpoint, report func(string, error)) {
 				delay = 0
 				continue
 			}
-			if report != nil && (delay == 0 || errors.Is(err, errCredentials)) {
+			if report != nil && (accepted || delay == 0 || errors.Is(err, errCredentials)) {
 				report(kind, err)
 			}
 			if errors.Is(err, errCredentials) {

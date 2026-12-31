@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/shirou/gopsutil/v4/process"
+	"github.com/shirou/gopsutil/v4/sensors"
 	"golang.org/x/sys/unix"
 )
 
@@ -48,18 +49,28 @@ func platformHardware(ctx context.Context, m map[string]any) {
 		model = strings.TrimRight(sysValue("/proc/device-tree/model"), "\x00")
 	}
 	if model == "" {
-		m["model"] = missing(errors.New("no readable DMI or device tree model"))
+		metricFailure(m, "model", errors.New("no readable DMI or device tree model"))
 	} else {
 		m["model"] = model
 	}
 	supplies, err := os.ReadDir("/sys/class/power_supply")
 	batteries := map[string]any{}
+	var power []map[string]any
 	for _, s := range supplies {
 		dir := filepath.Join("/sys/class/power_supply", s.Name())
 		if sysValue(dir+"/type") != "Battery" {
 			continue
 		}
-		batteries[s.Name()] = missing(errors.New("battery full or design capacity unavailable"))
+		entry := map[string]any{"name": s.Name()}
+		if n, e := strconv.Atoi(sysValue(dir + "/capacity")); e == nil && n >= 0 && n <= 100 {
+			entry["charge_percent"] = n
+		}
+		if state := sysValue(dir + "/status"); state != "" && state != "Unknown" {
+			entry["charging"] = state == "Charging"
+			entry["status"] = state
+		}
+		power = append(power, entry)
+		batteries[s.Name()] = nil
 		for _, metric := range []string{"energy_full", "charge_full"} {
 			full, _ := strconv.ParseUint(sysValue(dir+"/"+metric), 10, 64)
 			design, _ := strconv.ParseUint(sysValue(dir+"/"+metric+"_design"), 10, 64)
@@ -70,9 +81,10 @@ func platformHardware(ctx context.Context, m map[string]any) {
 		}
 	}
 	if len(batteries) == 0 {
-		m["battery_health_percent"] = missing(err)
+		metricFailure(m, "battery_health_percent", err)
 	} else {
 		m["battery_health_percent"] = batteries
+		m["battery"] = power
 	}
 }
 
@@ -184,4 +196,23 @@ func power(ctx context.Context, action string) (any, error) {
 		action = "poweroff"
 	}
 	return command(ctx, systemctl, "--no-ask-password", action)
+}
+
+func volumeType(path string) (string, error) { return "", ErrUnsupported }
+
+func temperatures(ctx context.Context) ([]temperature, error) {
+	rows, err := sensors.TemperaturesWithContext(ctx)
+	var result []temperature
+	for _, r := range rows {
+		key := strings.ToLower(r.SensorKey)
+		if strings.Contains(key, "cpu") || strings.Contains(key, "coretemp") || strings.Contains(key, "k10temp") || strings.Contains(key, "zenpower") || strings.Contains(key, "core_") {
+			if r.Temperature > 0 && r.Temperature < 150 {
+				result = append(result, temperature{r.SensorKey, r.Temperature, "hwmon"})
+			}
+		}
+	}
+	if len(result) == 0 && err == nil {
+		err = ErrUnsupported
+	}
+	return result, err
 }

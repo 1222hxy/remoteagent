@@ -24,6 +24,9 @@ func disks(ctx context.Context, r Request) (any, error) {
 		}
 		return cleanCache(ctx, dir, r)
 	}
+	if r.Action == "list" && len(r.Args) == 0 {
+		return diskList(ctx)
+	}
 	path := systemDrive()
 	if len(r.Args) > 0 {
 		path = r.Args[0]
@@ -32,10 +35,10 @@ func disks(ctx context.Context, r Request) (any, error) {
 		}
 	}
 	if (r.Action == "" || r.Action == "usage") && len(r.Args) <= 1 {
-		return disk.UsageWithContext(ctx, path)
+		return diskUsage(ctx, path, "")
 	}
 	if r.Action != "large" || len(r.Args) < 1 || len(r.Args) > 2 {
-		return nil, errors.New("expected usage [path], large <directory> [minimum_MiB] or clean")
+		return nil, errors.New("expected usage [path], list, large <directory> [minimum_MiB] or clean")
 	}
 	mib := int64(100)
 	if len(r.Args) == 2 {
@@ -164,4 +167,56 @@ func cleanCache(ctx context.Context, cache string, r Request) (any, error) {
 		count++
 	}
 	return map[string]int{"deleted": count}, nil
+}
+
+func diskUsage(ctx context.Context, path, fsType string) (map[string]any, error) {
+	u, err := disk.UsageWithContext(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]any{"path": path, "unit": "bytes", "total": u.Total, "used": u.Used, "free": u.Free, "used_percent": rounded(u.UsedPercent)}
+	if fsType == "" {
+		fsType = u.Fstype
+	}
+	if fsType == "" {
+		fsType, err = volumeType(path)
+	}
+	if fsType != "" {
+		m["fstype"] = fsType
+	} else {
+		metricFailure(m, "fstype", err)
+	}
+	if u.InodesTotal != 0 {
+		m["inodes_total"] = u.InodesTotal
+		m["inodes_free"] = u.InodesFree
+	}
+	return m, nil
+}
+
+func diskList(ctx context.Context) (any, error) {
+	parts, err := disk.PartitionsWithContext(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	rows := []map[string]any{}
+	seen := map[string]bool{}
+	for _, part := range append(parts, disk.PartitionStat{Mountpoint: systemDrive()}) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		path := part.Mountpoint
+		if path == "" || seen[path] || strings.HasPrefix(filepath.ToSlash(path), "//") {
+			continue
+		}
+		seen[path] = true
+		m, err := diskUsage(ctx, path, part.Fstype)
+		if err != nil {
+			m = map[string]any{"path": path, "error": metricError(err)}
+		}
+		if part.Device != "" && part.Device != path {
+			m["device"] = part.Device
+		}
+		rows = append(rows, m)
+	}
+	return map[string]any{"partitions": rows}, nil
 }

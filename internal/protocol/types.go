@@ -26,6 +26,8 @@ const (
 type Code string
 
 const (
+	Timeout      Code = "timeout"
+	Cancelled    Code = "cancelled"
 	Invalid      Code = "invalid_argument"
 	Denied       Code = "access_denied"
 	Unreachable  Code = "unreachable"
@@ -86,6 +88,7 @@ type Request struct {
 	Rows       int      `json:"rows,omitempty"`
 	TimeoutMS  int64    `json:"timeout_ms,omitempty"`
 	Offset     int64    `json:"offset,omitempty"`
+	TotalBytes int64    `json:"total_bytes,omitempty"`
 	WaitMS     int      `json:"wait_ms,omitempty"`
 	Input      []byte   `json:"input,omitempty"`
 	Seq        uint64   `json:"input_seq,omitempty"`
@@ -114,20 +117,28 @@ type Chunk struct {
 	// Text is rendered by the CLI for complete UTF-8 chunks. Data is always lossless.
 	Text string `json:"text,omitempty"`
 }
+type Progress struct {
+	Completed int64 `json:"completed_bytes"`
+	Total     int64 `json:"total_bytes,omitempty"`
+}
+
 type Status struct {
-	TaskID      string  `json:"task_id,omitempty"`
-	SessionID   string  `json:"session_id,omitempty"`
-	State       string  `json:"state"`
-	Started     string  `json:"started"`
-	PTY         bool    `json:"pty"`
-	ExitCode    *int    `json:"exit_code"`
-	Reason      string  `json:"reason,omitempty"`
-	NextOffset  int64   `json:"next_offset"`
-	EndOffset   int64   `json:"end_offset"`
-	FirstOffset int64   `json:"first_offset"`
-	Gap         bool    `json:"gap"`
-	LastInput   uint64  `json:"last_input"`
-	Chunks      []Chunk `json:"chunks,omitempty"`
+	Tool        string    `json:"tool,omitempty"`
+	Progress    *Progress `json:"progress,omitempty"`
+	ToolError   *Fault    `json:"tool_error,omitempty"`
+	TaskID      string    `json:"task_id,omitempty"`
+	SessionID   string    `json:"session_id,omitempty"`
+	State       string    `json:"state"`
+	Started     string    `json:"started"`
+	PTY         bool      `json:"pty"`
+	ExitCode    *int      `json:"exit_code"`
+	Reason      string    `json:"reason,omitempty"`
+	NextOffset  int64     `json:"next_offset"`
+	EndOffset   int64     `json:"end_offset"`
+	FirstOffset int64     `json:"first_offset"`
+	Gap         bool      `json:"gap"`
+	LastInput   uint64    `json:"last_input"`
+	Chunks      []Chunk   `json:"chunks,omitempty"`
 }
 
 func (s Status) ID() string {
@@ -161,4 +172,22 @@ func Fail(code Code, format string, args ...any) Response {
 }
 func Uncertain(id string) Response {
 	return Response{Version: Version, RequestID: id, Error: &Fault{Code: Unknown, Message: "无法确认操作结果，未自动重发", Hint: "请先用原请求编号查询或核对目标端状态。"}}
+}
+
+// ValidRead permits advancing only across the bytes in the reply or an explicit cache gap.
+func (s *Status) ValidRead(id string, offset int64) bool {
+	if s == nil || s.ID() != id || s.State == "" || s.NextOffset < s.FirstOffset || s.NextOffset > s.EndOffset {
+		return false
+	}
+	start := s.NextOffset
+	for _, chunk := range s.Chunks {
+		start -= int64(len(chunk.Data))
+	}
+	if start < s.FirstOffset || (start == s.NextOffset && start < s.EndOffset) {
+		return false
+	}
+	if s.Gap {
+		return start == s.FirstOffset && offset < start
+	}
+	return offset < 0 || offset == start
 }
