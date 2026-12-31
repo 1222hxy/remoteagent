@@ -62,6 +62,35 @@ func (b *Bridge) Close() error {
 }
 func (b *Bridge) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 
+// net/http briefly interrupts its background read between requests by
+// setting a past deadline. A deadline on websocket.NetConn permanently
+// closes an active read. Keep the server's read deadlines on a local pipe
+// so the next request can reuse the same authenticated connection.
+type wsServerConn struct {
+	net.Conn
+	input net.Conn
+}
+
+func newWSServerConn(ws *websocket.Conn) net.Conn {
+	wire := websocket.NetConn(context.Background(), ws, websocket.MessageBinary)
+	input, sink := net.Pipe()
+	go func() {
+		defer sink.Close()
+		_, _ = io.Copy(sink, wire)
+	}()
+	return &wsServerConn{Conn: wire, input: input}
+}
+
+func (c *wsServerConn) Read(p []byte) (int, error)        { return c.input.Read(p) }
+func (c *wsServerConn) SetReadDeadline(t time.Time) error { return c.input.SetReadDeadline(t) }
+func (c *wsServerConn) SetDeadline(t time.Time) error {
+	return errors.Join(c.SetReadDeadline(t), c.SetWriteDeadline(t))
+}
+func (c *wsServerConn) Close() error {
+	_ = c.input.Close()
+	return c.Conn.Close()
+}
+
 type managed struct {
 	net.Conn
 	once    sync.Once
@@ -105,7 +134,7 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return
 		}
-		b.admit(r.Context(), websocket.NetConn(context.Background(), ws, websocket.MessageBinary), func() {})
+		b.admit(r.Context(), newWSServerConn(ws), func() {})
 		return
 	}
 	if r.Method != "POST" || r.URL.Path != "/v1/link" {
@@ -143,6 +172,12 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if stream == nil {
 		http.Error(w, "link unavailable", 404)
 		return
+	}
+	if action == "read" || action == "write" {
+		// An interrupted transfer has no safe acknowledgement boundary.
+		// Wake pending I/O immediately, even if the close request is lost.
+		stop := context.AfterFunc(r.Context(), func() { _ = stream.Close() })
+		defer stop()
 	}
 	switch action {
 	case "write":

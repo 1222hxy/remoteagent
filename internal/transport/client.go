@@ -49,7 +49,8 @@ func NewClient(k *identity.Key, pin string, r config.Route) (*Client, error) {
 			if r.Kind == "webapi" {
 				return dialHTTP(ctx, r.Address, token)
 			}
-			url := "ws" + strings.TrimPrefix(strings.TrimRight(r.Address, "/"), "http") + "/v1/ws"
+			// Dial accepts HTTP(S) URLs directly and normalizes the scheme.
+			url := strings.TrimRight(r.Address, "/") + "/v1/ws"
 			ws, _, e := websocket.Dial(ctx, url, &websocket.DialOptions{
 				HTTPClient: &http.Client{CheckRedirect: noRedirect}, HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}},
 			})
