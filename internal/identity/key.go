@@ -14,13 +14,16 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
 type Key struct {
-	ID   string
-	cert tls.Certificate
-	key  ed25519.PrivateKey
+	ID      string
+	key     ed25519.PrivateKey
+	mu      sync.Mutex
+	cert    *tls.Certificate
+	renewAt time.Time
 }
 
 func fingerprint(pub ed25519.PublicKey) string {
@@ -60,19 +63,30 @@ func LoadOrCreate(dir string) (*Key, error) {
 		return nil, errors.New("设备密钥无效，拒绝自动替换")
 	}
 	priv := ed25519.NewKeyFromSeed(seed)
-	pub := priv.Public().(ed25519.PublicKey)
-	id := fingerprint(pub)
+	return &Key{ID: fingerprint(priv.Public().(ed25519.PublicKey)), key: priv}, nil
+}
+
+// A long-running host and controller renew the TLS certificate, keeping the
+// same device key and grants. A handshake can still hold the previous cert.
+func (k *Key) certificate() (*tls.Certificate, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	now := time.Now()
+	if k.cert != nil && now.Before(k.renewAt) {
+		return k.cert, nil
+	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return nil, err
 	}
-	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "RemoteAgent " + id[:12]}, NotBefore: now.Add(-24 * time.Hour), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "RemoteAgent " + k.ID[:12]}, NotBefore: now.Add(-24 * time.Hour), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, k.key.Public(), k.key)
 	if err != nil {
 		return nil, err
 	}
-	return &Key{ID: id, key: priv, cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}}, nil
+	k.cert = &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k.key}
+	k.renewAt = tmpl.NotAfter.Add(-24 * time.Hour)
+	return k.cert, nil
 }
 
 var ErrIdentity = errors.New("设备身份不匹配")
@@ -95,7 +109,9 @@ func Peer(cs tls.ConnectionState) (string, error) {
 }
 
 func (k *Key) ServerTLS() *tls.Config {
-	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{k.cert}, ClientAuth: tls.RequireAnyClientCert, SessionTicketsDisabled: true, VerifyConnection: func(cs tls.ConnectionState) error {
+	return &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return k.certificate()
+	}, ClientAuth: tls.RequireAnyClientCert, SessionTicketsDisabled: true, VerifyConnection: func(cs tls.ConnectionState) error {
 		_, err := Peer(cs)
 		return err
 	}}
@@ -103,7 +119,9 @@ func (k *Key) ServerTLS() *tls.Config {
 
 func (k *Key) ClientTLS(pin string) *tls.Config {
 	// Pin the out-of-band device key instead of trusting a DNS name or a relay CA.
-	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{k.cert}, InsecureSkipVerify: true, VerifyConnection: func(cs tls.ConnectionState) error {
+	return &tls.Config{MinVersion: tls.VersionTLS13, GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		return k.certificate()
+	}, InsecureSkipVerify: true, VerifyConnection: func(cs tls.ConnectionState) error {
 		got, err := Peer(cs)
 		if err != nil {
 			return err

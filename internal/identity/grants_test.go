@@ -1,11 +1,36 @@
 package identity
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestCertificateRenewalKeepsDeviceID(t *testing.T) {
+	k, err := LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := k.ServerTLS().GetCertificate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.renewAt = time.Now().Add(-time.Minute)
+	next, err := k.ClientTLS(k.ID).GetClientCertificate(nil)
+	if err != nil || first == next {
+		t.Fatalf("certificate renewal failed: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(next.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := Peer(tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}); err != nil || id != k.ID {
+		t.Fatal("renewal changed the paired identity")
+	}
+}
 
 func TestOneUsePairingAndRevocation(t *testing.T) {
 	dir := t.TempDir()
