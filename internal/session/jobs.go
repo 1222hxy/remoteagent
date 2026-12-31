@@ -1,0 +1,347 @@
+// Package session owns processes and their output on the host. Its lifetime
+// is independent of individual HTTP requests and network connections.
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"sync"
+	"time"
+
+	p "remoteagent/internal/protocol"
+	"remoteagent/internal/terminal"
+)
+
+type Limits struct {
+	Buffer       int
+	Retain, Idle time.Duration
+	MaxJobs      int
+}
+
+func Defaults() Limits { return Limits{4 << 20, 30 * time.Minute, 30 * time.Minute, 32} }
+
+type Manager struct {
+	mu     sync.RWMutex
+	jobs   map[string]*job
+	limits Limits
+	closed bool
+}
+
+func New(l Limits) *Manager {
+	return &Manager{jobs: make(map[string]*job), limits: l}
+}
+
+type job struct {
+	owner                string
+	mu                   sync.Mutex
+	stdin                sync.Mutex
+	proc                 *terminal.Process
+	event                chan struct{}
+	done                 chan struct{}
+	st                   p.Status
+	log                  history
+	finished, lastAccess time.Time
+	stopping             string
+	// A user can explicitly mark a persistent prompt as idle on detach.
+	idle bool
+}
+
+type output struct {
+	j      *job
+	stream byte
+}
+
+func (w output) Write(b []byte) (int, error) {
+	j := w.j
+	j.mu.Lock()
+	j.log.append(b, w.stream)
+	j.notify()
+	j.mu.Unlock()
+	return len(b), nil
+}
+func (j *job) notify() {
+	if j.event != nil {
+		close(j.event)
+		j.event = nil
+	}
+}
+func (j *job) snapshot() p.Status {
+	s := j.st
+	s.FirstOffset = j.log.first()
+	s.EndOffset = j.log.end
+	s.NextOffset = j.log.end
+	return s
+}
+func (j *job) response() p.Response {
+	s := j.snapshot()
+	return p.Response{Version: 1, Status: &s}
+}
+func (j *job) finish(state string, code int, err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.stopping != "" {
+		state = j.stopping
+	}
+	j.st.State = state
+	if err != nil {
+		j.st.Reason = err.Error()
+	}
+	if code >= 0 && state == "exited" {
+		j.st.ExitCode = &code
+	}
+	j.finished = time.Now()
+	j.notify()
+	close(j.done)
+}
+func (j *job) stop(why string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.st.Done() || j.stopping != "" {
+		return nil
+	}
+	if j.proc == nil {
+		return errors.New("任务仍在启动")
+	}
+	if err := j.proc.Kill(); err != nil {
+		return err
+	}
+	j.stopping = why
+	return nil
+}
+
+func (m *Manager) start(owner string, q p.Request) p.Response {
+	persistent := q.Op == "open"
+	if len(q.Args) == 0 {
+		if !persistent {
+			return p.Fail(p.Invalid, "缺少程序名和参数")
+		}
+		q.Args = terminal.DefaultShell()
+	}
+	if q.TimeoutMS < 0 || q.TimeoutMS > math.MaxInt64/int64(time.Millisecond) {
+		return p.Fail(p.Invalid, "超时参数无效")
+	}
+	id := p.NewID()
+	now := time.Now()
+	j := &job{owner: owner, done: make(chan struct{}), lastAccess: now, log: history{capacity: m.limits.Buffer, pty: q.PTY || persistent}}
+	j.st = p.Status{State: "starting", Started: now.UTC().Format(time.RFC3339Nano), PTY: j.log.pty}
+	if persistent {
+		j.st.SessionID = id
+	} else {
+		j.st.TaskID = id
+	}
+	m.mu.Lock()
+	if len(m.jobs) >= m.limits.MaxJobs || m.closed {
+		m.mu.Unlock()
+		return p.Fail(p.Busy, "目标机达到任务上限或正在关闭")
+	}
+	m.jobs[id] = j
+	// Do not hold job.mu during Start: the OS can already be producing output.
+	proc, err := terminal.Start(terminal.Options{Args: q.Args, Dir: q.Dir, PTY: j.st.PTY, Cols: q.Cols, Rows: q.Rows}, output{j, 'o'}, output{j, 'e'})
+	if err != nil {
+		j.finish("start_failed", -1, err)
+		m.mu.Unlock()
+		return j.response()
+	}
+	j.mu.Lock()
+	j.proc = proc
+	j.st.State = "running"
+	resp := j.response()
+	j.mu.Unlock()
+	m.mu.Unlock()
+	go func() {
+		if q.TimeoutMS > 0 {
+			timer := time.AfterFunc(time.Duration(q.TimeoutMS)*time.Millisecond, func() { _ = j.stop("timeout") })
+			defer timer.Stop()
+		}
+		code, e := proc.Wait()
+		if e != nil {
+			j.finish("terminated", -1, e)
+		} else {
+			j.finish("exited", code, nil)
+		}
+	}()
+	return resp
+}
+
+func (m *Manager) list(owner string) p.Response {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := []p.Status{}
+	for _, j := range m.jobs {
+		if j.owner == owner {
+			j.mu.Lock()
+			out = append(out, j.snapshot())
+			j.mu.Unlock()
+		}
+	}
+	sort.Slice(out, func(i, k int) bool { return out[i].Started < out[k].Started })
+	return p.OK(out)
+}
+
+func (j *job) read(ctx context.Context, q p.Request) p.Response {
+	if q.Offset < 0 || q.WaitMS < 0 || q.WaitMS > 5000 {
+		return p.Fail(p.Invalid, "无效的读取位置或等待时长")
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if q.Offset > j.log.end {
+		return p.Fail(p.Invalid, "读取位置超出输出范围")
+	}
+	if q.Offset == j.log.end && !j.st.Done() && q.WaitMS > 0 {
+		if j.event == nil {
+			j.event = make(chan struct{})
+		}
+		ch := j.event
+		j.mu.Unlock()
+		timer := time.NewTimer(time.Duration(q.WaitMS) * time.Millisecond)
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+		j.mu.Lock()
+	}
+	r := j.response()
+	j.log.read(r.Status, q.Offset)
+	return r
+}
+
+func (m *Manager) Do(ctx context.Context, owner string, q p.Request) p.Response {
+	switch q.Op {
+	case "open", "start":
+		return m.start(owner, q)
+	case "list":
+		return m.list(owner)
+	}
+	m.mu.RLock()
+	j := m.jobs[q.ID]
+	m.mu.RUnlock()
+	if j == nil || j.owner != owner {
+		return p.Fail(p.Missing, "任务或会话不存在、已过期或不属于此主控机")
+	}
+	j.mu.Lock()
+	j.lastAccess = time.Now()
+	if q.Op == "status" {
+		defer j.mu.Unlock()
+		return j.response()
+	}
+	if q.Op == "read" {
+		j.mu.Unlock()
+		return j.read(ctx, q)
+	}
+	if j.st.Done() {
+		j.mu.Unlock()
+		return p.Fail(p.Conflict, "进程已经退出")
+	}
+	if q.Op == "detach" {
+		if j.st.SessionID == "" {
+			j.mu.Unlock()
+			return p.Fail(p.Invalid, "仅持久会话可标记为空闲")
+		}
+		j.idle = true
+		defer j.mu.Unlock()
+		return j.response()
+	}
+	j.idle = false
+	j.mu.Unlock()
+	if q.Op == "kill" {
+		if err := j.stop("terminated"); err != nil {
+			return p.Fail(p.Failure, "%v", err)
+		}
+		select {
+		case <-j.done:
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		return j.response()
+	}
+	if !j.stdin.TryLock() {
+		return p.Fail(p.Busy, "同一会话正在处理上一个输入")
+	}
+	defer j.stdin.Unlock()
+	if ctx.Err() != nil {
+		return p.Fail(p.Failure, "请求已经取消")
+	}
+	j.mu.Lock()
+	if q.Seq != j.st.LastInput+1 {
+		j.mu.Unlock()
+		return p.Fail(p.Conflict, "输入序号已变更，请先读取最新会话状态")
+	}
+	j.mu.Unlock()
+	var err error
+	switch q.Op {
+	case "input":
+		if len(q.Input) == 0 || len(q.Input) > p.MaxInput {
+			return p.Fail(p.Invalid, "输入应为 1 到 %d 字节", p.MaxInput)
+		}
+		var n int
+		n, err = j.proc.Write(q.Input)
+		if n > 0 && n < len(q.Input) {
+			err = fmt.Errorf("部分写入 %d/%d 字节，请核对进程状态", n, len(q.Input))
+		}
+	case "interrupt":
+		err = j.proc.Interrupt()
+	case "resize":
+		err = j.proc.Resize(q.Cols, q.Rows)
+	case "eof":
+		err = j.proc.CloseInput()
+	default:
+		return p.Fail(p.Invalid, "未知的任务操作")
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			return p.Fail(p.Unsupported, "%v", err)
+		}
+		return p.Fail(p.Failure, "%v", err)
+	}
+	j.st.LastInput = q.Seq
+	return j.response()
+}
+
+// Absence of output does not imply an idle shell. Only a session explicitly
+// detached at an idle prompt is eligible for the idle timeout.
+func (m *Manager) Reap(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, j := range m.jobs {
+		j.mu.Lock()
+		finished := j.st.Done()
+		expired := finished && now.Sub(j.finished) >= m.limits.Retain
+		idle := !finished && j.idle && now.Sub(j.lastAccess) >= m.limits.Idle
+		j.mu.Unlock()
+		if expired {
+			delete(m.jobs, id)
+		} else if idle {
+			_ = j.stop("timeout")
+		}
+	}
+}
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true
+	all := make([]*job, 0, len(m.jobs))
+	for _, j := range m.jobs {
+		all = append(all, j)
+	}
+	m.mu.Unlock()
+	for _, j := range all {
+		_ = j.stop("terminated")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	for _, j := range all {
+		select {
+		case <-j.done:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
