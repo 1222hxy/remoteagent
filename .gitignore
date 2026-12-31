@@ -8,6 +8,7 @@
 .DS_Store
 .env
 .env.*
+*.env
 *.key
 *.pem
 *.pfx
@@ -19,6 +20,7 @@
 /ractl
 node_modules/
 .wrangler/
+.cloudflare/
 .dev.vars*
 /workers/dist/
 coverage/

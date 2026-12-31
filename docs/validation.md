@@ -23,8 +23,12 @@ Windows 和 WSL Ubuntu 均验证了首次配对后停止执行端，沿用原数
 | --- | --- | --- |
 | 内网 | 验证 Windows 和 Linux 直连、`lan` 通过 Go 中转完成配对和交互终端恢复。此前 WSL 的私网接口收到了自身公布的测试服务，并匹配指纹和地址。 | 两台物理设备间的组播、路由器隔离与多网卡组合。 |
 | SSH | 在 WSL 上运行受限的 OpenSSH 服务。主控用 SSH 直连，关闭目标机的直连端口后，双方经 SSH 主动连接同一中转并运行 `hostname`。重复提交返回同一任务编号，撤销后访问失败。 | 异地 SSH 服务器和实际跨网链路。 |
-| Workers | 在 Windows 本机用 workerd 加载项目的 TypeScript 入口和 Durable Object。验证目标机在等待 37 秒后仍可接入，关闭直连后，两个 Go 端经同一 Worker 的 WebSocket 完成双向 TLS 验证、`hostname`、重复请求核对和撤销检查。另验证错误令牌、设备对隔离、消息上限和关闭传播。 | Cloudflare 账号部署、真实域名、边缘网络和运行配额。 |
+| Workers | 本机 workerd 验证等待 37 秒后接入、直连失败后经 Worker 完成双向 TLS 验证、`hostname`、重复请求核对和撤销。另验证错误令牌、设备对隔离、消息上限和关闭传播。公网自定义域名实测见下文。 | 两台独立 NAT 设备、跨地区链路和运行配额。 |
 | Web API | WSL 临时 HTTPS 证书和三个独立进程覆盖配对、任务、持久终端和管理进程重启。Web API 和内网中转各通过 6 轮 HTTPS 验收。另行重启中转服务，验证原终端状态保留。Windows 本机和跨系统验证使用回环 HTTP 入口，应用层仍使用双向 TLS。 | 公网反向代理、两台独立 NAT 设备和真实跨网带宽及丢包。 |
+
+## Cloudflare 公网中转
+
+使用官方 `cf` CLI 部署 Worker 和 Durable Object，验证自定义域名的公共 DNS 解析和 HTTPS 证书。两个临时 Go 客户端从同一台电脑分别以目标端和主控端身份主动连接公网入口，完成双向 TLS 握手。32 字节、64 KiB 和 64 字节的随机数据依次往返，内容一致。用另一角色的令牌连接返回 401。公网验证只做数据回显，未接入实际服务器或执行远程命令。
 
 ## 其他关键结果
 
@@ -49,4 +53,4 @@ go test -tags smoke -count=1 -run TestCLI -timeout 60s -v ./tests/integration
 
 可用 `RA_BIN_DIR` 指定已解压的本平台二进制目录。跨系统、OpenSSH、本地 workerd 和临时 HTTPS 证书的互通检查另外执行，不包含在默认测试中。普通开发无需搭建这些服务。
 
-在 `workers/` 目录使用 Node.js 22.18 或更高版本，运行 `npm ci --ignore-scripts`、`npm run typecheck` 和 `npm test`。仓库内的 Worker 测试模拟 WebSocket 和 Durable Object 接口，本地 workerd 验证另行完成。
+在 `workers/` 目录使用 Node.js 22.19 或更高版本，运行 `npm ci --ignore-scripts`、`npm run typecheck`、`npm test` 和 `npm run build`。仓库内的 Worker 测试模拟 WebSocket 和 Durable Object 接口，本地 workerd 和公网验证另行完成。

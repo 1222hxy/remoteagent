@@ -51,7 +51,7 @@ func release(out string) error {
 			// Bundle sources only. Never walk node_modules or local configuration.
 			for _, name := range []string{
 				"README.md", "package.json", "package-lock.json", "tsconfig.json",
-				"wrangler.jsonc", "src/index.ts", "test/entry.test.mjs",
+				"cloudflare.config.ts", "src/index.ts", "test/entry.test.mjs",
 			} {
 				files = append(files, entry{filepath.Join("workers", name), name, 0644})
 			}

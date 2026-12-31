@@ -10,11 +10,31 @@ Worker 只在两条已经打开的连接间传递二进制消息。它不连接�
 | --- | --- |
 | `HOST_TOKEN` | Worker Secret，仅目标端和 Worker 持有。 |
 | `ACCESS_TOKEN` | Worker Secret，仅主控端和 Worker 持有。 |
-| `PAIRS` | `wrangler.jsonc` 中已绑定的 Durable Object 类 `AssistancePair`，按设备对隔离。 |
+| `PAIRS` | `cloudflare.config.ts` 中已绑定的 Durable Object 类 `AssistancePair`，按设备对隔离。 |
 
-两个令牌必须不同，各自独立随机生成，长度为 32 到 4096 个字符。建议分别使用 32 字节随机数的十六进制编码。Secret 中只保存令牌本身，省略 `Bearer ` 前缀。不要把令牌写入 URL、版本库、Wrangler 配置或日志。诊断时对整个 Authorization 头脱敏。
+两个令牌必须不同，各自独立随机生成，长度为 32 到 4096 个字符。建议分别使用 32 字节随机数的十六进制编码。Secret 中只保存令牌本身，省略 `Bearer ` 前缀。不要把令牌写入 URL、版本库、项目配置或日志。诊断时对整个 Authorization 头脱敏。
 
-配置文件已声明 [Durable Object 迁移](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)，默认关闭 workers.dev、预览地址和可观测性，未配置公开路由。使用时需为入口配置可信的 HTTPS 域名和两个 Secret。两端连接同一个 Worker。
+## 使用 Cloudflare 官方 CLI 部署
+
+在本目录安装依赖并完成文末的本地验证。项目使用 [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) 和 [cloudflare.config.ts](https://developers.cloudflare.com/cf/projects/cloudflare-config/)，构建时由 `cf` 调用项目锁定的 Wrangler。配置声明了 SQLite Durable Object，并关闭了 workers.dev、预览地址和可观测性。
+
+先用 `npx cf auth list` 核对账号。在本目录新建 `deployment.local.json`，填入该账号下可用的[自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)。只写主机名，省略协议和路径。
+
+```json
+{"domain":"worker.example.com"}
+```
+
+环境变量 `RA_WORKER_DOMAIN` 优先于本地文件。仓库和发布包都不包含本地文件。每次从新目录部署前请核对域名，未配置域名时项目没有公开入口。
+
+首次发布时，在仓库外创建仅当前用户可读的临时 JSON 文件，顶层的 `ACCESS_TOKEN` 和 `HOST_TOKEN` 分别填入两个令牌。把下方的 `PROFILE` 换成实际配置名并替换文件路径。先预览变更，确认目标账号、Worker 名称和域名正确后再发布。
+
+```sh
+npx cf deploy --dry-run --profile PROFILE
+npx cf deploy --profile PROFILE --secrets-file PATH_TO_PRIVATE_JSON
+npx cf workers secrets list --worker remoteagent-ws-entry --profile PROFILE
+```
+
+确认两个 Secret 已生效后，分别保管两端所需的令牌，删除临时合并文件。两端都填写同一个 HTTPS 根地址，程序会自动连接 `/v2/ws`。浏览器直接访问根路径返回 404，普通 HTTPS 请求访问 `/v2/ws` 返回 426。
 
 ## 两端使用
 
@@ -53,12 +73,13 @@ Worker 使用 [WebSocket 休眠 API](https://developers.cloudflare.com/durable-o
 
 ## 本地验证
 
-使用 Node.js 22.18 或更高版本，在本目录执行以下命令。
+使用 Node.js 22.19 或更高版本，在本目录执行以下命令。
 
 ```sh
 npm ci --ignore-scripts
 npm run typecheck
 npm test
+npm run build
 ```
 
 单元测试使用虚构令牌，模拟 Worker 和 Durable Object 的 WebSocket 接口，不访问云账户或部署服务。
