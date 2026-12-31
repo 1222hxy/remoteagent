@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
 	p "remoteagent/internal/protocol"
 )
 

@@ -1,9 +1,10 @@
 package cli
 
 import (
-	"golang.org/x/sys/windows"
 	"os/exec"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 func background(cmd *exec.Cmd) {

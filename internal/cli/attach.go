@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+
 	p "remoteagent/internal/protocol"
 )
 

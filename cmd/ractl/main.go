@@ -4,8 +4,9 @@ import (
 	"context"
 	"os"
 	"os/signal"
-	"remoteagent/internal/cli"
 	"syscall"
+
+	"remoteagent/internal/cli"
 )
 
 func main() {

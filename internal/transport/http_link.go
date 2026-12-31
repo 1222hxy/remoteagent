@@ -7,10 +7,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	p "remoteagent/internal/protocol"
 	"strings"
 	"sync"
 	"time"
+
+	p "remoteagent/internal/protocol"
 )
 
 // The ordinary HTTPS adapter uses separate upload and long-poll requests.

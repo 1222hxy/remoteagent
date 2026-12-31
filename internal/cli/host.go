@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
 	"remoteagent/internal/config"
 	"remoteagent/internal/control"
 	"remoteagent/internal/discovery"
