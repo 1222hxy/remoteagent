@@ -46,7 +46,7 @@ func release(out string) error {
 	docs = append(docs, "README.md", "examples/host.json", "examples/controller.json", "workers/README.md")
 	var sums strings.Builder
 	for _, target := range []string{"windows-amd64", "linux-amd64", "workers"} {
-		var files []entry
+		files := []entry{{"LICENSE", "LICENSE", 0644}}
 		if target == "workers" {
 			// Bundle sources only. Never walk node_modules or local configuration.
 			for _, name := range []string{

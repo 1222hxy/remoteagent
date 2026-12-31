@@ -1,5 +1,7 @@
 # RemoteAgent
 
+源码公开（source-available），采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。关于 Anthropic 及其关联方的使用限制和独立用户的权利，参见许可证第 2 节。
+
 让主控机上的 Codex 或用户，直接在自己已授权的 Windows 和 Linux 设备上运行命令。目标设备运行一个 Go 程序，选用 SSH 时还需要本机 OpenSSH。命令、交互式终端和最近的输出都由目标端持有，主控 CLI 退出后可以凭编号继续操作。
 
 | 所在位置 | 程序 | 用途 |
@@ -90,9 +92,11 @@ ractl task status build-box <task_id> --json
 
 ## 从源码构建
 
-使用 Go 1.26，在仓库根目录运行。三个 Go 程序独立运行，无需 Node.js 或 Python。
+使用 Go 1.26。三个 Go 程序独立运行，无需 Node.js 或 Python。已有源码时，直接从仓库根目录执行构建和测试命令。
 
 ```sh
+git clone https://github.com/1222hxy/remoteagent.git
+cd remoteagent
 go build -o ./bin/ ./cmd/...
 go test ./...
 go test -tags smoke -count=1 -run TestCLI ./tests/integration
