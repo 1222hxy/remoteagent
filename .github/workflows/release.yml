@@ -59,6 +59,7 @@ jobs:
           path: |
             dist/*.zip
             dist/*.tgz
+            dist/update.json
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
@@ -129,4 +130,4 @@ jobs:
           args=(--generate-notes)
           if [[ -s "$notes" ]]; then args=(--notes-file "$notes"); fi
           gh release create "$TAG" --target "$GITHUB_SHA" --latest \
-            --title "RemoteAgent $TAG" "${args[@]}" dist/*.zip dist/*.tgz dist/SHA256SUMS
+            --title "RemoteAgent $TAG" "${args[@]}" dist/*.zip dist/*.tgz dist/update.json dist/SHA256SUMS

@@ -24,6 +24,7 @@ type wizard struct {
 	dir        string
 	simple     bool
 	hostTokens map[string]string
+	updates    *updateCenter
 }
 
 func (w wizard) choose(title string, labels []string, note string) int {

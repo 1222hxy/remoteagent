@@ -9,6 +9,8 @@
 | `/dl/win.zip` | `ra-host-windows-amd64.zip` |
 | `/dl/win` | `ra-host-windows-amd64.tgz` |
 | `/dl/linux` | `ra-host-linux-amd64.tgz` |
+| `/dl/updates/latest` | 最新正式版的 `update.json`，含版本、中英文更新说明、包大小与 SHA-256，缓存 60 秒 |
+| `/dl/updates/remoteagent-0.2.3-windows-amd64.zip` | 按文件名指定版本和平台，也支持 Linux 与 `remoteagent-cli-` 包，缓存一天 |
 
 Windows 目标端 ZIP 的根目录包含 `ra-host.exe` 和许可文件。两个 TGZ 包已包含 `ra-bin/` 路径。发布新版本时先上传三个压缩包，再设为 Latest。边缘节点会缓存成功的下载，更新可能需要几分钟。
 

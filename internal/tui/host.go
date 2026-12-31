@@ -102,6 +102,7 @@ func (w wizard) hostConsole(start HostRunner) error {
 				return state, online
 			})
 			live.latency = info.Latency
+			live.updates = w.updates
 			if w.simple {
 				stopLog := live.printChanges(ctx)
 				err = hostPanel(ctx, w.Language, true, info, plan.Kind, details)

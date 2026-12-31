@@ -25,11 +25,13 @@ import (
 	"remoteagent/internal/version"
 )
 
-const releases = "https://api.github.com/repos/1222hxy/remoteagent/releases/latest"
+const updateOrigin = "https://ra.cocoseek.xyz/dl/updates/"
 const updateLimit = 96 << 20
 
 type release struct {
 	Tag        string `json:"tag_name"`
+	Body       string `json:"body"`
+	BodyEN     string `json:"body_en"`
 	Draft      bool   `json:"draft"`
 	Prerelease bool   `json:"prerelease"`
 	Assets     []struct {
@@ -41,8 +43,8 @@ type release struct {
 
 func (s *Settings) updateCommand() *cobra.Command {
 	var check bool
-	cmd := &cobra.Command{Use: "update", Short: "从官方 GitHub Release 校验并更新当前程序，下次启动生效", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		result, err := updateClient(cmd.Context(), !check)
+	cmd := &cobra.Command{Use: "update", Short: "通过 ra.cocoseek.xyz 校验并更新当前程序，下次启动生效", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		result, err := updateClient(cmd.Context(), !check, nil)
 		if err != nil {
 			return p.Fail(p.Failure, "更新失败：%v", err).Error
 		}
@@ -60,7 +62,7 @@ func autoUpdate(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	result, err := updateClient(ctx, true)
+	result, err := updateClient(ctx, true, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "自动更新未完成：", err)
 	} else if result["installed"] == true {
@@ -84,21 +86,14 @@ func stable(tag string) ([3]int, error) {
 	return v, nil
 }
 
-func updateClient(ctx context.Context, install bool) (map[string]any, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+func updateClient(ctx context.Context, install bool, progress func(int64, int64)) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) > 5 || req.URL.Scheme != "https" || req.URL.User != nil {
-			return errors.New("下载重定向无效")
-		}
-		switch req.URL.Hostname() {
-		case "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
-			return nil
-		}
-		return errors.New("下载域名无效")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}}
-	fetch := func(url string, limit int64) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	fetch := func(ctx context.Context, path string, limit int64) ([]byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, updateOrigin+path, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -109,15 +104,23 @@ func updateClient(ctx context.Context, install bool) (map[string]any, error) {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("GitHub HTTP %d", resp.StatusCode)
+			return nil, fmt.Errorf("ra.cocoseek.xyz HTTP %d", resp.StatusCode)
 		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		if int64(len(b)) > limit {
+		var buf bytes.Buffer
+		var dst io.Writer = &buf
+		if path != "latest" && progress != nil {
+			progress(0, limit)
+			dst = io.MultiWriter(&buf, &downloadProgress{total: limit, report: progress})
+		}
+		n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
+		if n > limit {
 			return nil, errors.New("下载超过大小限制")
 		}
-		return b, err
+		return buf.Bytes(), err
 	}
-	data, err := fetch(releases, 2<<20)
+	checkCtx, stop := context.WithTimeout(ctx, 12*time.Second)
+	data, err := fetch(checkCtx, "latest", 2<<20)
+	stop()
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +143,7 @@ func updateClient(ctx context.Context, install bool) (map[string]any, error) {
 			break
 		}
 	}
-	result := map[string]any{"current": version.Current, "latest": rel.Tag, "available": newer, "installed": false}
+	result := map[string]any{"current": version.Current, "latest": rel.Tag, "available": newer, "installed": false, "changelog": rel.Body, "changelog_en": rel.BodyEN}
 	if !newer || !install {
 		return result, nil
 	}
@@ -168,10 +171,12 @@ func updateClient(ctx context.Context, install bool) (map[string]any, error) {
 		if a.Name != asset {
 			continue
 		}
-		if a.Size <= 0 || a.Size > updateLimit || !strings.HasPrefix(a.Digest, "sha256:") {
+		hash, hasPrefix := strings.CutPrefix(a.Digest, "sha256:")
+		decoded, decodeErr := hex.DecodeString(hash)
+		if a.Size <= 0 || a.Size > updateLimit || !hasPrefix || decodeErr != nil || len(decoded) != sha256.Size {
 			return nil, errors.New("发布包大小或摘要无效")
 		}
-		archive, err := fetch("https://github.com/1222hxy/remoteagent/releases/download/"+rel.Tag+"/"+asset, a.Size)
+		archive, err := fetch(ctx, asset, a.Size)
 		if err != nil {
 			return nil, err
 		}
@@ -190,6 +195,17 @@ func updateClient(ctx context.Context, install bool) (map[string]any, error) {
 		return result, nil
 	}
 	return nil, fmt.Errorf("未找到 %s", asset)
+}
+
+type downloadProgress struct {
+	done, total int64
+	report      func(int64, int64)
+}
+
+func (d *downloadProgress) Write(b []byte) (int, error) {
+	d.done += int64(len(b))
+	d.report(d.done, d.total)
+	return len(b), nil
 }
 
 func installArchive(ctx context.Context, archive []byte, exe, name, program string) error {

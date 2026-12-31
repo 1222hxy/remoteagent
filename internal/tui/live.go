@@ -33,6 +33,7 @@ type livePanel struct {
 	copyUntil     time.Time
 	copyFailed    bool
 	admin         adminConsole
+	updates       *updateCenter
 }
 
 func newLivePanel(lang Language, name, base string, read host.ActivitySource, conn func() (string, bool)) *livePanel {

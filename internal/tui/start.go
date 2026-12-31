@@ -37,13 +37,18 @@ func loadPreference(path string, lang Language, lineMode bool) preference {
 	return p
 }
 
-func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, send sender, host HostRunner) error {
+func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, send sender, host HostRunner, update UpdateFunc) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	path := filepath.Join(dir, "tui.json")
 	pref := loadPreference(path, lang, lineMode)
 	vt := supportsVT()
 	atHome := host != nil && name == ""
+	var updates *updateCenter
+	if host != nil {
+		updates = startUpdates(ctx, dir, update)
+		defer updates.close()
+	}
 	// The host clears token variables before starting jobs. Keep the original
 	// values available to the wizard when switching roles in this window.
 	var hostTokens map[string]string
@@ -81,15 +86,19 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 			choose = false
 		}
 		simple := !vt || pref.Plain
-		w := wizard{Language: pref.Language, ctx: ctx, dir: dir, simple: simple, hostTokens: hostTokens}
+		w := wizard{Language: pref.Language, ctx: ctx, dir: dir, simple: simple, hostTokens: hostTokens, updates: updates}
 		t := pref.Language.Text
 		if atHome {
-			idx, err := menu(ctx, simple, t("选择这台电脑的角色", "Choose this computer's role"), []string{
+			home := picker{title: t("选择这台电脑的角色", "Choose this computer's role"), labels: []string{
 				t("主控端    控制其他设备", "Controller   Manage another device"),
 				t("被控端    直连、中转或 ChatGPT MCP", "Host         Direct, relay or ChatGPT MCP"),
 				t("语言与兼容模式 / Language", "Language and console mode"),
+				t("更新中心  下载、自动更新与更新日志", "Updates      Download, auto-update and changelog"),
 				t("退出", "Quit"),
-			}, notice)
+			}, refresh: func() string {
+				return strings.TrimSpace(updates.state().summary(pref.Language) + "\n" + notice)
+			}}
+			idx, err := home.run(ctx, simple)
 			notice = ""
 			if err != nil {
 				return err
@@ -105,6 +114,11 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 				continue
 			case 2:
 				choose = true
+				continue
+			case 3:
+				if err := updates.menu(ctx, simple, pref.Language); err != nil {
+					return err
+				}
 				continue
 			default:
 				return nil
@@ -148,6 +162,8 @@ type picker struct {
 	title, note          string
 	labels               []string
 	refresh              func() string
+	pages                bool
+	page                 int
 }
 
 var choices = []struct {
@@ -276,10 +292,15 @@ func (m *picker) Init() tea.Cmd {
 func (m *picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case refreshNote:
-		m.note = m.refresh()
+		next := m.refresh()
+		if next != m.note {
+			m.page = 0
+		}
+		m.note = next
 		return m, m.Init()
 	case tea.WindowSizeMsg:
 		m.width, m.height = max(2, v.Width), max(1, v.Height)
+		m.page = 0
 	case tea.KeyMsg:
 		n := len(m.labels)
 		switch key := v.String(); key {
@@ -289,6 +310,14 @@ func (m *picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.index = (m.index + n - 1) % n
 		case "down", "tab":
 			m.index = (m.index + 1) % n
+		case "pgdown", "right":
+			if m.pages {
+				m.page++
+			}
+		case "pgup", "left":
+			if m.pages {
+				m.page = max(0, m.page-1)
+			}
 		case "enter":
 			m.ok = true
 			return m, tea.Quit
@@ -324,9 +353,26 @@ func (m *picker) View() string {
 			rows = append(rows, row("   "+label))
 		}
 	}
-	rows = append(rows, row(""), border(""), muted.Render(" Up/Down + Enter  |  Esc / Q"))
+	rows = append(rows, row(""), border(""))
+	help := " Up/Down + Enter  |  Esc / Q"
+	if m.pages {
+		help += "  |  PgUp/Dn"
+	}
+	rows = append(rows, muted.Render(help))
 	if m.note != "" {
-		rows = append(rows, "", ansi.Hardwrap(plain(m.note), max(1, m.width-1), true))
+		note := ansi.Hardwrap(plain(m.note), max(1, m.width-1), true)
+		if m.pages {
+			lines := strings.Split(note, "\n")
+			size := max(1, m.height-len(rows)-2)
+			pages := (len(lines) + size - 1) / size
+			m.page = min(m.page, pages-1)
+			start := m.page * size
+			if pages > 1 {
+				rows[len(rows)-1] = muted.Render(fmt.Sprintf(" PgUp/Dn  %d/%d  |  Esc / Q", m.page+1, pages))
+			}
+			note = strings.Join(lines[start:min(start+size, len(lines))], "\n")
+		}
+		rows = append(rows, "", note)
 	}
 	for i, s := range rows {
 		if !strings.Contains(s, "\n") {

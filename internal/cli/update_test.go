@@ -4,11 +4,43 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"testing"
 )
+
+type updateTransport func(*http.Request) (*http.Response, error)
+
+func (f updateTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestUpdateDomainAndRedirect(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	redirect := false
+	http.DefaultTransport = updateTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://ra.cocoseek.xyz/dl/updates/latest" {
+			t.Fatalf("unexpected URL %s", r.URL)
+		}
+		resp := &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"tag_name":"v9.1.0","body":"Notes"}`))}
+		if redirect {
+			resp.StatusCode = 302
+			resp.Header.Set("Location", "https://github.com/")
+		}
+		return resp, nil
+	})
+	result, err := updateClient(t.Context(), false, nil)
+	if err != nil || result["available"] != true || result["changelog"] != "Notes" {
+		t.Fatal(result, err)
+	}
+	redirect = true
+	if _, err = updateClient(t.Context(), false, nil); err == nil {
+		t.Fatal("redirect accepted")
+	}
+}
 
 func TestUpdatePackage(t *testing.T) {
 	for _, tag := range []string{"1.2.0-beta", "../v1.0.1", "v2.5", "v01.2.0", "v1.2.3/"} {

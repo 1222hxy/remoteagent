@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import proxy from "../downloads/index.ts";
+
+test("updates stay on the download domain and only proxy matching release files", async t => {
+  const name = "remoteagent-0.2.3-windows-amd64.zip";
+  const file = {name, size: 321, digest: "sha256:" + "a".repeat(64)};
+  const release = {tag_name: "v0.2.3", draft: false, prerelease: false, body: "更新", body_en: "Changes",
+    assets: [{...file, browser_download_url: "https://invalid.example/"}, {...file, name: "other.zip"}]};
+  const hits = new Map();
+  globalThis.caches = {default: {match: key => hits.get(key.url)?.clone(), put: (key, res) => hits.set(key.url, res)}};
+  const upstream = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    upstream.push(url);
+    assert.equal(options.redirect, "follow");
+    assert.equal(new Headers(options.headers).has("authorization"), false);
+    if (url.endsWith("/latest/download/update.json")) return Response.json(release);
+    return new Response(new Uint8Array([1,2,3]));
+  });
+  const request = (path, method = "GET") => proxy.fetch(new Request("https://ra.cocoseek.xyz/dl/" + path,
+    {method, headers: {authorization:"ignored"}}), {}, {waitUntil() {}});
+  for (const path of ["updates/foo", "updates/x/"+name, "updates/"+name+"?url=x", "updates/"+name+".exe"]) {
+    assert.equal((await request(path)).status, 404);
+  }
+  assert.equal((await request("updates/latest","POST")).status, 405);
+  assert.equal(upstream.length, 0);
+  const info = await request("updates/latest");
+  assert.deepEqual(await info.json(), {...release, assets: [file]});
+  assert.equal((await request("updates/latest", "HEAD")).body, null);
+  assert.equal(upstream.length, 1);
+  const result = await request("updates/"+name);
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get("location"), null);
+  assert.equal(upstream.at(-1), "https://github.com/1222hxy/remoteagent/releases/download/v0.2.3/"+name);
+  await request("win.zip");
+  assert.equal(upstream.at(-1), "https://github.com/1222hxy/remoteagent/releases/latest/download/ra-host-windows-amd64.zip");
+  hits.clear();
+  release.prerelease = true;
+  assert.equal((await request("updates/latest")).status, 502);
+  release.prerelease = false;
+  release.assets[0].digest = "bad";
+  assert.equal((await request("updates/latest")).status, 502);
+});

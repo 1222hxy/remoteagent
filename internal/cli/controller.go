@@ -82,7 +82,9 @@ func controllerCLI(ctx context.Context, unified bool) int {
 			if err := c.prepare(); err != nil {
 				return err
 			}
-			autoUpdate(ctx)
+			if !unified {
+				autoUpdate(ctx)
+			}
 			var runner tui.HostRunner
 			if unified {
 				runner = func(ctx context.Context, plan tui.HostPlan, ready func(tui.HostInfo)) error {
@@ -120,7 +122,7 @@ func controllerCLI(ctx context.Context, unified bool) int {
 					})
 				}
 			}
-			return tui.Run(cmd.Context(), c.dir, name, language, plain, c.send, runner)
+			return tui.Run(cmd.Context(), c.dir, name, language, plain, c.send, runner, updateClient)
 		},
 	}
 	displayFlags := console.Flags()

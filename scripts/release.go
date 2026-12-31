@@ -8,6 +8,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -47,12 +48,20 @@ func release(out string) error {
 	}
 	docs = append(docs, "README.md", "examples/host.json", "examples/controller.json", "workers/README.md")
 	var sums strings.Builder
+	var assets []map[string]any
 	pack := func(name string, files []entry, write func(io.Writer, []entry) error) error {
 		sum, err := archive(filepath.Join(out, name), files, write)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(&sums, "%x  %s\n", sum, name)
+		if strings.HasPrefix(name, "remoteagent-") && strings.HasSuffix(name, "-amd64.zip") {
+			info, err := os.Stat(filepath.Join(out, name))
+			if err != nil {
+				return err
+			}
+			assets = append(assets, map[string]any{"name": name, "size": info.Size(), "digest": fmt.Sprintf("sha256:%x", sum)})
+		}
 		fmt.Println(filepath.Join(out, name))
 		return nil
 	}
@@ -127,6 +136,23 @@ func release(out string) error {
 			return err
 		}
 	}
+	tag := "v" + version.Current
+	manifest := map[string]any{"tag_name": tag, "draft": false, "prerelease": false, "assets": assets}
+	for field, ext := range map[string]string{"body": ".md", "body_en": ".en.md"} {
+		notes, err := os.ReadFile(filepath.Join(".github", "release-notes", tag+ext))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		manifest[field] = string(notes)
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(out, "update.json"), data, 0644); err != nil {
+		return err
+	}
+	fmt.Fprintf(&sums, "%x  update.json\n", sha256.Sum256(data))
 	return os.WriteFile(filepath.Join(out, "SHA256SUMS"), []byte(sums.String()), 0644)
 }
 

@@ -88,9 +88,9 @@ powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; Invoke-WebReq
 
 ## 客户端更新
 
-`RemoteAgent update --check` 只查询项目 GitHub Releases 的稳定版本。`RemoteAgent update` 下载匹配平台的包，核对发布资产的 SHA-256、程序标识和系统架构，再替换当前程序，下次启动生效。`ra-host` 和 `ractl` 也支持这两个命令。
+单文件版启动时和每隔 6 小时在后台检查正式版。首页按 **4** 打开更新中心，查看当前版本、最新版本和更新日志，长日志用 PgUp / PgDn 翻页。按 **1** 下载并安装，按 **2** 切换自动安装，按 **3** 重新检查。自动安装默认关闭，选择会保存到本机。安装成功后重新打开程序生效，当前会话不会自动重启。
 
-自动更新默认关闭。将本机环境变量 `RA_AUTO_UPDATE` 设为 `1`，启动控制台或执行 `ra-host serve` 时会自动检查并安装新版本。更新失败时继续启动原版本。不会自动重启或更改云端 Worker。
+从 v0.2.3 起，版本信息、更新日志和安装包均经 [ra.cocoseek.xyz](https://ra.cocoseek.xyz/dl/updates/latest) 获取，客户端不直连 GitHub。`RemoteAgent update --check` 只检查更新，`RemoteAgent update` 校验包的 SHA-256、程序标识和架构后安装。`ra-host` 和 `ractl` 也支持这两个命令。环境变量 `RA_AUTO_UPDATE=1` 或 `0` 可强制开启或关闭自动安装。自动更新不会部署云端 Worker。
 
 ## 在 ChatGPT 中使用
 

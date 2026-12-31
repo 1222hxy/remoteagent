@@ -98,7 +98,11 @@ func (m *livePanel) header(width int, framed, roomy bool, maxRows int) []string 
 		osName = runtime.GOOS
 	}
 	brand := shade(liveAccent, cardBG).Render(t(" ✻ RemoteAgent ", " * RemoteAgent ")) + shade(liveMuted, cardBG).Render("v"+version.Current)
-	if w >= 64 {
+	if m.updates != nil && w >= 64 && m.updates.state().installed {
+		brand += shade(liveGreen, cardBG).Render(t("  ·  重启生效", "  /  Restart to update"))
+	} else if m.updates != nil && w >= 64 && m.updates.state().available {
+		brand += shade(liveGold, cardBG).Render(t("  ·  有新版本", "  /  Update available"))
+	} else if w >= 64 {
 		brand += shade(liveTextStyle, cardBG).Render(t("  ·  ChatGPT MCP", "  /  ChatGPT MCP"))
 	}
 	indicator := shade(color, cardBG).Render(t("● ", "* ") + state + " ")
