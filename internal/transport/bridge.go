@@ -22,15 +22,24 @@ type Bridge struct {
 	done  chan struct{}
 	stop  sync.Once
 	mu    sync.Mutex
-	links map[string]net.Conn
+	links map[string]*pollLink
 	slots chan struct{}
 }
+
+// Renewed by long-polls, not by task output. Disconnects that lose the
+// explicit close request must not hold a slot for the lifetime of a process.
+type pollLink struct {
+	net.Conn
+	idle *time.Timer
+}
+
+const pollLease = 45 * time.Second
 
 func NewBridge(secret string) (*Bridge, error) {
 	if len(secret) < 32 {
 		return nil, errors.New("网关需在 RA_ORIGIN_TOKEN 配置至少 32 字符的独立令牌")
 	}
-	return &Bridge{token: secret, ready: make(chan net.Conn), done: make(chan struct{}), links: make(map[string]net.Conn), slots: make(chan struct{}, 32)}, nil
+	return &Bridge{token: secret, ready: make(chan net.Conn), done: make(chan struct{}), links: make(map[string]*pollLink), slots: make(chan struct{}, 32)}, nil
 }
 func (b *Bridge) Accept() (net.Conn, error) {
 	select {
@@ -83,7 +92,7 @@ func (b *Bridge) admit(ctx context.Context, c net.Conn, cleanup func()) bool {
 }
 func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+b.token)) != 1 {
+	if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+b.token)) != 1 {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
@@ -108,9 +117,16 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id = p.NewID()
 		app, stream := net.Pipe()
 		b.mu.Lock()
-		b.links[id] = stream
+		link := &pollLink{Conn: stream, idle: time.AfterFunc(pollLease, func() { _ = stream.Close() })}
+		b.links[id] = link
 		b.mu.Unlock()
-		if !b.admit(r.Context(), app, func() { stream.Close(); b.mu.Lock(); delete(b.links, id); b.mu.Unlock() }) {
+		if !b.admit(r.Context(), app, func() {
+			stream.Close()
+			b.mu.Lock()
+			link.idle.Stop()
+			delete(b.links, id)
+			b.mu.Unlock()
+		}) {
 			http.Error(w, "busy", 503)
 			return
 		}
@@ -120,6 +136,9 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	stream := b.links[id]
+	if stream != nil && (action == "read" || action == "write") {
+		stream.idle.Reset(pollLease)
+	}
 	b.mu.Unlock()
 	if stream == nil {
 		http.Error(w, "link unavailable", 404)

@@ -80,7 +80,7 @@ type probeResult struct {
 
 // probe is called with r.mu held. Complete early once all higher-priority
 // choices have been decided. A manual status check waits for every route.
-func (r *Router) probe(ctx context.Context, all bool) (*transport.Client, *p.Fault) {
+func (r *Router) probe(ctx context.Context, all bool, failed *transport.Client) (*transport.Client, *p.Fault) {
 	if r.retired {
 		return nil, &p.Fault{Code: p.Unreachable, Message: "设备设置已改变"}
 	}
@@ -101,6 +101,7 @@ func (r *Router) probe(ctx context.Context, all bool) (*transport.Client, *p.Fau
 		}()
 	}
 	best := -1
+	fallback := -1
 	var rejected bool
 wait:
 	for range r.paths {
@@ -123,13 +124,15 @@ wait:
 			default:
 				path.Online = true
 				path.Problem = ""
-				if best == -1 || reply.i < best {
+				if path.client == failed {
+					fallback = reply.i
+				} else if best == -1 || reply.i < best {
 					best = reply.i
 				}
 			}
 			if !all && best >= 0 {
 				for i := 0; i < best; i++ {
-					if pending[i] {
+					if pending[i] && r.paths[i].client != failed {
 						continue wait
 					}
 				}
@@ -144,6 +147,11 @@ wait:
 			break wait
 		}
 	}
+	// A small probe can succeed on a route that just lost a real request.
+	// Reuse it only if no independently verified alternative is available.
+	if best < 0 {
+		best = fallback
+	}
 	r.selected = best
 	if best < 0 {
 		if rejected {
@@ -157,7 +165,7 @@ wait:
 func (r *Router) Status(ctx context.Context) p.Response {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, fault := r.probe(ctx, true)
+	_, fault := r.probe(ctx, true, nil)
 	out := p.OK(r.paths)
 	out.Error = fault
 	return out
@@ -168,7 +176,7 @@ func (r *Router) choose(ctx context.Context, failed *transport.Client) (*transpo
 	if !r.retired && r.selected >= 0 && r.paths[r.selected].client != failed {
 		return r.paths[r.selected].client, nil
 	}
-	return r.probe(ctx, false)
+	return r.probe(ctx, false, failed)
 }
 func (r *Router) Call(ctx context.Context, q p.Request) p.Response {
 	c, f := r.choose(ctx, nil)
