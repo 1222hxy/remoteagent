@@ -7,15 +7,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	p "remoteagent/internal/protocol"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	p "remoteagent/internal/protocol"
 )
 
 // TestCLI uses the packaged binaries. It never publishes a service on the LAN.
@@ -88,15 +89,43 @@ func TestCLI(t *testing.T) {
 	run("ractl", token, "device", "pair", "local", "--address", boot.Data.Listen)
 	ctrl := field(ctl("device", "id"))
 	task := ctl("task", "run", "local", "--", "hostname")
-	if task.ExitCode == nil || *task.ExitCode != 0 || len(task.Chunks) == 0 {
+	if task.Status == nil || task.ExitCode == nil || *task.ExitCode != 0 || len(task.Chunks) == 0 || task.Chunks[0].Text == "" {
 		t.Fatalf("bad task status %+v", task)
 	}
+	// The CLI and remote application have distinct exit status contracts.
+	failure := []string{"sh", "-c", "exit 7"}
+	if runtime.GOOS == "windows" {
+		failure = []string{"cmd.exe", "/d", "/c", "exit 7"}
+	}
+	data, err := command("ractl", append([]string{"task", "run", "local", "--"}, failure...)...).Output()
+	var exit *exec.ExitError
+	var failed p.Response
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || json.Unmarshal(data, &failed) != nil ||
+		failed.Status == nil || failed.ExitCode == nil || *failed.ExitCode != 7 {
+		t.Fatalf("remote failure: %v %s", err, data)
+	}
 	session := ctl("session", "open", "local")
-	if session.State != "running" {
-		t.Fatalf("session failed %s", session.Reason)
+	if session.Status == nil || session.State != "running" {
+		t.Fatalf("session failed %+v", session.Status)
 	}
 	id := session.ID()
-	ctl("session", "input", "local", id, "--line", "echo RA_SMOKE_OK")
+	setVar, printVar := "RA_SMOKE=OK", "echo RA_STATE_$RA_SMOKE"
+	if runtime.GOOS == "windows" {
+		setVar, printVar = "set RA_SMOKE=OK", "echo RA_STATE_%RA_SMOKE%"
+	}
+	ctl("session", "input", "local", id, "--line", setVar)
+	ctl("manager", "stop")
+	for {
+		var state struct{ Running bool }
+		if err := json.Unmarshal(ctl("manager", "status").Data, &state); err != nil {
+			t.Fatal(err)
+		}
+		if !state.Running {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	ctl("session", "input", "local", id, "--line", printVar)
 	ctl("session", "input", "local", id, "--line", "exit")
 	for {
 		result := ctl("session", "status", "local", id)
@@ -113,8 +142,8 @@ func TestCLI(t *testing.T) {
 	for _, chunk := range r.Chunks {
 		log.Write(chunk.Data)
 	}
-	if !strings.Contains(log.String(), "RA_SMOKE_OK") {
-		t.Fatal("no terminal output")
+	if !strings.Contains(log.String(), "RA_STATE_OK") {
+		t.Fatal("terminal state lost on reconnect")
 	}
 	resumed := ctl("session", "read", "local", id, "--resume")
 	if len(resumed.Chunks) != 0 {
@@ -122,7 +151,7 @@ func TestCLI(t *testing.T) {
 	}
 	run("ra-host", "", "revoke", ctrl)
 	e := command("ractl", "tools", "system", "local").Run()
-	if e == nil || fmt.Sprint(e) != "exit status 3" {
+	if !errors.As(e, &exit) || exit.ExitCode() != 3 {
 		t.Fatalf("expected revoked access (3), got %v", e)
 	}
 }

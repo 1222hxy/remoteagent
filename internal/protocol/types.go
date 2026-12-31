@@ -67,24 +67,25 @@ func ValidID(id string) bool {
 }
 
 type Request struct {
-	Version   int      `json:"version"`
-	Op        string   `json:"op"`
-	RequestID string   `json:"request_id,omitempty"`
-	ID        string   `json:"id,omitempty"`
-	Args      []string `json:"args,omitempty"`
-	Dir       string   `json:"dir,omitempty"`
-	PTY       bool     `json:"pty,omitempty"`
-	Cols      int      `json:"cols,omitempty"`
-	Rows      int      `json:"rows,omitempty"`
-	TimeoutMS int64    `json:"timeout_ms,omitempty"`
-	Offset    int64    `json:"offset,omitempty"`
-	WaitMS    int      `json:"wait_ms,omitempty"`
-	Input     []byte   `json:"input,omitempty"`
-	Seq       uint64   `json:"input_seq,omitempty"`
-	Name      string   `json:"name,omitempty"`
-	Action    string   `json:"action,omitempty"`
-	Confirm   bool     `json:"confirm,omitempty"`
-	Code      string   `json:"code,omitempty"`
+	Version    int      `json:"version"`
+	Op         string   `json:"op"`
+	RequestID  string   `json:"request_id,omitempty"`
+	ID         string   `json:"id,omitempty"`
+	Args       []string `json:"args,omitempty"`
+	Dir        string   `json:"dir,omitempty"`
+	PTY        bool     `json:"pty,omitempty"`
+	CloseStdin bool     `json:"close_stdin,omitempty"`
+	Cols       int      `json:"cols,omitempty"`
+	Rows       int      `json:"rows,omitempty"`
+	TimeoutMS  int64    `json:"timeout_ms,omitempty"`
+	Offset     int64    `json:"offset,omitempty"`
+	WaitMS     int      `json:"wait_ms,omitempty"`
+	Input      []byte   `json:"input,omitempty"`
+	Seq        uint64   `json:"input_seq,omitempty"`
+	Name       string   `json:"name,omitempty"`
+	Action     string   `json:"action,omitempty"`
+	Confirm    bool     `json:"confirm,omitempty"`
+	Code       string   `json:"code,omitempty"`
 }
 
 func (q Request) Mutating() bool {
@@ -99,6 +100,8 @@ func (q Request) Mutating() bool {
 type Chunk struct {
 	Stream string `json:"stream"`
 	Data   []byte `json:"data"`
+	// Text is rendered by the CLI for complete UTF-8 chunks. Data is always lossless.
+	Text string `json:"text,omitempty"`
 }
 type Status struct {
 	TaskID      string  `json:"task_id,omitempty"`

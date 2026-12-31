@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -164,5 +163,3 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 		t.Fatal("revoked peer reconnected")
 	}
 }
-
-var _ http.Handler = (*transport.Bridge)(nil)

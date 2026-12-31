@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -59,6 +60,11 @@ type exitStatus int
 func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", e) }
 func (s *Settings) Print(r p.Response) error {
 	if s.JSON || s.JSONL {
+		if r.Status != nil && len(r.Chunks) != 0 {
+			status := *r.Status
+			status.Chunks = displayChunks(status.Chunks)
+			r.Status = &status
+		}
 		if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
 			return err
 		}
@@ -96,6 +102,27 @@ func (s *Settings) Print(r p.Response) error {
 		return exitStatus(r.Error.Exit())
 	}
 	return nil
+}
+
+// Adjacent reads can split a UTF-8 character. Coalesce only within one stream
+// and one JSON event, keeping the original bytes for binary and legacy encodings.
+func displayChunks(in []p.Chunk) []p.Chunk {
+	out := make([]p.Chunk, 0, len(in))
+	for _, chunk := range in {
+		n := len(out)
+		if n > 0 && out[n-1].Stream == chunk.Stream {
+			out[n-1].Data = append(out[n-1].Data, chunk.Data...)
+		} else {
+			chunk.Data = chunk.Data[:len(chunk.Data):len(chunk.Data)]
+			out = append(out, chunk)
+		}
+	}
+	for i := range out {
+		if utf8.Valid(out[i].Data) {
+			out[i].Text = string(out[i].Data)
+		}
+	}
+	return out
 }
 func secret(prompt string) (string, error) {
 	var b []byte
