@@ -35,10 +35,8 @@ type Engine struct {
 	launch   sync.RWMutex // Revocation is a barrier for process admission.
 	mu       sync.Mutex
 	receipts map[string]*receipt
-	// A foreground share has a single confirmed controller and a fixed end.
-	// All its routes use the same scope, including a local direct path.
+	// All configured paths share the same controller pin and revocation state.
 	controller string
-	until      time.Time
 	revoked    atomic.Bool
 	// Active calls can be cut off locally without stopping another peer.
 	peers map[string]map[*connection]bool
@@ -48,17 +46,17 @@ func New(k *identity.Key, g *identity.Grants, limits session.Limits) *Engine {
 	return &Engine{Key: k, Grants: g, jobs: session.New(limits), limits: limits, receipts: make(map[string]*receipt), peers: make(map[string]map[*connection]bool)}
 }
 
-func NewShare(k *identity.Key, g *identity.Grants, limits session.Limits, controller string, until time.Time) (*Engine, error) {
-	if !identity.ValidID(controller) || k.ID == controller || !until.After(time.Now()) {
-		return nil, errors.New("需要已核验的主控指纹和有效的协助截止时间")
+func NewPinned(k *identity.Key, g *identity.Grants, limits session.Limits, controller string) (*Engine, error) {
+	if !identity.ValidID(controller) || k.ID == controller {
+		return nil, errors.New("需要与目标机不同的有效主控指纹")
 	}
 	h := New(k, g, limits)
-	h.controller, h.until = controller, until
+	h.controller = controller
 	return h, nil
 }
 
 func (h *Engine) permitted(peer string) bool {
-	return h.controller == "" || (h.controller == peer && !h.revoked.Load() && time.Now().Before(h.until))
+	return h.controller == "" || (h.controller == peer && !h.revoked.Load())
 }
 func (h *Engine) Close() { h.jobs.Close() }
 func (h *Engine) Collect(ctx context.Context) {
@@ -92,7 +90,7 @@ func (h *Engine) collect(now time.Time) {
 
 func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response {
 	if ctx.Err() != nil || !h.permitted(peer) {
-		return p.Fail(p.Denied, "本次协助未授权该主控或已结束")
+		return p.Fail(p.Denied, "主控未获授权或授权已撤销")
 	}
 	if q.Version != p.Version {
 		return p.Fail(p.Unsupported, "协议版本不匹配")

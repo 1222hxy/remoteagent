@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	p "remoteagent/internal/protocol"
+	"remoteagent/internal/relay"
 )
 
 // TestCLI uses the packaged binaries. It never publishes a service on the LAN.
@@ -43,27 +45,45 @@ func TestCLI(t *testing.T) {
 		}
 		return exec.CommandContext(ctx, filepath.Join(bin, name+ext), append(flags, args...)...)
 	}
-	host := command("ra-host", "serve", "--listen", "127.0.0.1:0")
-	out, err := host.StdoutPipe()
+	access, secret := p.NewID(), p.NewID()
+	broker, err := relay.NewPairs(access, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
-	host.Stderr = os.Stderr
-	if err := host.Start(); err != nil {
-		t.Fatal(err)
+	api := httptest.NewServer(broker)
+	defer api.Close()
+	defer broker.Close()
+	t.Setenv("RA_TEST_ACCESS", access)
+	var host *exec.Cmd
+	start := func(args ...string) string {
+		t.Helper()
+		host = command("ra-host", append([]string{"serve"}, args...)...)
+		host.Env = append(os.Environ(), "RA_HOST_TOKEN="+secret)
+		out, err := host.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		host.Stderr = os.Stderr
+		if err := host.Start(); err != nil {
+			t.Fatal(err)
+		}
+		var boot struct{ Data struct{ Listen string } }
+		if err := json.NewDecoder(bufio.NewReader(out)).Decode(&boot); err != nil {
+			t.Fatal(err)
+		}
+		return boot.Data.Listen
 	}
 	defer func() {
 		_ = command("ractl", "manager", "stop").Run()
-		_ = command("ra-host", "stop").Run()
-		if err := host.Wait(); err != nil {
-			t.Errorf("host stop: %v", err)
+		if host != nil && host.Process != nil && host.ProcessState == nil {
+			_ = command("ra-host", "stop").Run()
+			if err := host.Wait(); err != nil {
+				t.Errorf("host stop: %v", err)
+			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}()
-	var boot struct{ Data struct{ Listen string } }
-	if err := json.NewDecoder(bufio.NewReader(out)).Decode(&boot); err != nil {
-		t.Fatal(err)
-	}
+	listen := start("--listen", "127.0.0.1:0")
 	run := func(name, input string, args ...string) p.Response {
 		t.Helper()
 		cmd := command(name, args...)
@@ -86,7 +106,7 @@ func TestCLI(t *testing.T) {
 	}
 	ctl := func(args ...string) p.Response { t.Helper(); return run("ractl", "", args...) }
 	token := field(run("ra-host", "", "pair-code"))
-	run("ractl", token, "device", "pair", "local", "--address", boot.Data.Listen)
+	run("ractl", token, "device", "pair", "local", "--address", listen)
 	ctrl := field(ctl("device", "id"))
 	task := ctl("task", "run", "local", "--", "hostname")
 	if task.Status == nil || task.ExitCode == nil || *task.ExitCode != 0 || len(task.Chunks) == 0 || task.Chunks[0].Text == "" {
@@ -143,9 +163,30 @@ func TestCLI(t *testing.T) {
 	if len(resumed.Chunks) != 0 {
 		t.Fatal("unexpected replay")
 	}
+	// A server with one paired controller restarts without a terminal,
+	// another pairing code, a controller flag or a direct listener.
+	run("ra-host", "", "stop")
+	if err := host.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if addr := start("--webapi", api.URL); addr != "" {
+		t.Fatalf("unexpected listener %s", addr)
+	}
+	ctl("route", "set", "local", "--via", "webapi", "--relay", api.URL, "--token-env", "RA_TEST_ACCESS")
+	if got := ctl("task", "run", "local", "--", "hostname"); got.Mode != "relay" || got.ExitCode == nil || *got.ExitCode != 0 {
+		t.Fatalf("paired restart failed: %+v", got)
+	}
 	run("ra-host", "", "revoke", ctrl)
+	if err := host.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	revoked := command("ra-host", "serve", "--webapi", api.URL)
+	revoked.Env = host.Env
+	if err := revoked.Run(); err == nil || ctx.Err() != nil {
+		t.Fatal("revoked controller reused on restart")
+	}
 	e := command("ractl", "tools", "system", "local").Run()
-	if !errors.As(e, &exit) || exit.ExitCode() != 3 {
-		t.Fatalf("expected revoked access (3), got %v", e)
+	if !errors.As(e, &exit) || exit.ExitCode() != 4 {
+		t.Fatalf("expected stopped host (4), got %v", e)
 	}
 }

@@ -23,7 +23,7 @@ func TestForegroundHost(t *testing.T) {
 	cfg := config.DefaultHost()
 	cfg.Listen = "127.0.0.1:0"
 	ended := make(chan error, 1)
-	go func() { ended <- (&Settings{JSON: true}).serveHost(ctx, dir, cfg, &sharing{}) }()
+	go func() { ended <- (&Settings{JSON: true}).serveHost(ctx, dir, cfg, &relayOptions{}) }()
 	var conn net.Conn
 	for {
 		if conn, err = control.Connect(ctx, dir); err == nil {

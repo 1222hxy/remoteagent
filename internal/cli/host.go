@@ -25,9 +25,9 @@ func Host(ctx context.Context) int {
 	root := &cobra.Command{Use: "ra-host", Short: "在此设备运行受配对保护的 RemoteAgent 执行端", Long: "只在受信设备运行。配对即授予本账户权限，默认仅在本机监听。"}
 	s.Flags(root)
 	var listen string
-	var share sharing
+	var relay relayOptions
 	var advertise bool
-	serve := &cobra.Command{Use: "serve", Short: "前台运行，按 Ctrl+C 停止并关闭任务", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	serve := &cobra.Command{Use: "serve", Short: "运行执行端，使用已保存的配对授权", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		dir, e := config.Directory(s.Home, "host")
 		if e != nil {
 			return e
@@ -42,16 +42,16 @@ func Host(ctx context.Context) int {
 		if cmd.Flags().Changed("advertise") {
 			cfg.Advertise = advertise
 		}
-		if e := share.prepare(cmd); e != nil {
+		if e := relay.prepare(cmd); e != nil {
 			return e
 		}
-		return s.serveHost(ctx, dir, cfg, &share)
+		return s.serveHost(ctx, dir, cfg, &relay)
 	}}
-	serve.Long = "仅直连时默认监听 127.0.0.1:8942。指定中转时，目标机须前台核对主控指纹，主动连接中转。需要同时直连时请显式指定 --listen。"
-	serve.Example = "  ra-host serve --controller <主控指纹> --webapi https://relay.example.com\n  ra-host serve --listen 127.0.0.1:8942 --controller <主控指纹> --ssh ssh://relay"
+	serve.Long = "配对授权持续到撤销，启动无需交互。仅直连时默认监听 127.0.0.1:8942。启用中转时如需同时直连，请显式指定 --listen。"
+	serve.Example = "  ra-host serve --webapi https://relay.example.com\n  ra-host serve --listen 127.0.0.1:8942 --ssh ssh://relay"
 	serve.Flags().StringVar(&listen, "listen", "", "直连监听 IP:端口，中转时默认不监听")
 	serve.Flags().BoolVar(&advertise, "advertise", false, "在指定私网接口上公布 RemoteAgent 服务")
-	share.flags(serve)
+	relay.flags(serve)
 	root.AddCommand(serve)
 	for _, item := range []struct {
 		name, desc string
@@ -145,7 +145,7 @@ func admin(key *identity.Key, g *identity.Grants, revoke func(string) error, a c
 	return p.OK(map[string]any{"controller": peer, "authorized": g.Contains(peer)})
 }
 
-func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host, share *sharing) error {
+func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host, relay *relayOptions) error {
 	limits, e := cfg.Limits()
 	if e != nil {
 		return e
@@ -165,36 +165,25 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 	}
 	startup := map[string]any{"fingerprint": key.ID, "state": "running"}
 	var engine *host.Engine
-	var ctx context.Context
-	var cancel context.CancelFunc
-	shared := len(share.routes) != 0
-	if shared {
-		if e := share.consent(parent, key.ID); e != nil {
-			return e
-		}
-		until := time.Now().Add(share.duration)
-		engine, e = host.NewShare(key, grants, limits, share.controller, until)
+	var controller string
+	if len(relay.routes) != 0 {
+		controller, e = relay.selectController(grants)
 		if e != nil {
 			return e
 		}
-		ctx, cancel = context.WithDeadline(parent, until)
-		startup["controller"], startup["active_until"] = share.controller, until
-		go func() {
-			select {
-			case <-share.stop:
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
-		defer fmt.Fprintln(os.Stderr, "本次协助已结束。")
+		engine, e = host.NewPinned(key, grants, limits, controller)
+		if e != nil {
+			return e
+		}
+		startup["controller"] = controller
 	} else {
-		ctx, cancel = context.WithCancel(parent)
 		engine = host.New(key, grants, limits)
 	}
 	defer engine.Close()
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var listeners []net.Listener
-	if !shared || share.direct {
+	if controller == "" || relay.direct {
 		direct, e := net.Listen("tcp", cfg.Listen)
 		if e != nil {
 			return e
@@ -210,8 +199,8 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 		}
 		listeners = append(listeners, direct)
 	}
-	if shared {
-		meeting, e := transport.Meet(ctx, key.ID, share.controller, share.routes, func(kind string, err error) {
+	if controller != "" {
+		meeting, e := transport.Meet(ctx, key.ID, controller, relay.routes, func(kind string, err error) {
 			fmt.Fprintf(os.Stderr, "%s 中转连接异常，%v\n", kind, err)
 		})
 		if e != nil {
@@ -220,7 +209,7 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 		defer meeting.Close()
 		listeners = append(listeners, meeting)
 		var channels []string
-		for _, r := range share.routes {
+		for _, r := range relay.routes {
 			channels = append(channels, r.Kind)
 		}
 		startup["relays"] = channels
@@ -243,7 +232,7 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 				return p.OK("正在停止执行端")
 			}
 			result := admin(key, grants, engine.Revoke, a)
-			if result.Error == nil && shared && a.Action == "revoke" && a.Value == share.controller {
+			if result.Error == nil && controller != "" && a.Action == "revoke" && a.Value == controller {
 				time.AfterFunc(150*time.Millisecond, cancel)
 			}
 			return result
@@ -252,8 +241,8 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 	if err := s.Print(p.OK(startup)); err != nil {
 		return err
 	}
-	if !shared && !s.JSON {
-		fmt.Fprintln(os.Stderr, "配对授予当前账户的完整权限。按 Ctrl+C 结束。")
+	if !s.JSON {
+		fmt.Fprintln(os.Stderr, "配对授予当前账户的完整权限。可用 ra-host stop 停止执行端。")
 	}
 	select {
 	case <-ctx.Done():

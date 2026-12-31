@@ -13,8 +13,8 @@ import (
 )
 
 // Meeting is an in-process handoff to the existing, peer-pinned TLS server.
-// Accept never binds a network port. The operator's deadline covers both
-// waiting offers and new matches, including retries after a network outage.
+// Accept never binds a network port. Closing the listener or cancelling
+// the host context stops all pending offers and reconnect attempts.
 type Meeting struct {
 	ctx      context.Context
 	stop     context.CancelFunc
@@ -29,8 +29,8 @@ func (meetingAddr) Network() string { return "remoteagent" }
 func (meetingAddr) String() string  { return "local session" }
 
 func Meet(parent context.Context, hostID, controllerID string, routes []config.Route, report func(string, error)) (*Meeting, error) {
-	if _, ok := parent.Deadline(); !ok || !identity.ValidID(hostID) || !identity.ValidID(controllerID) || hostID == controllerID || len(routes) == 0 {
-		return nil, errors.New("需要限时的本机授权、目标和主控指纹及中转入口")
+	if !identity.ValidID(hostID) || !identity.ValidID(controllerID) || hostID == controllerID || len(routes) == 0 {
+		return nil, errors.New("需要有效的目标和主控指纹及中转入口")
 	}
 	endpoints := make([]*endpoint, 0, len(routes))
 	for _, r := range routes {

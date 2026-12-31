@@ -48,8 +48,7 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	until, _ := ctx.Deadline()
-	engine, e := host.NewShare(hk, grants, session.Defaults(), ck.ID, until)
+	engine, e := host.NewPinned(hk, grants, session.Defaults(), ck.ID)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -75,7 +74,7 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 		}
 		return res
 	}
-	// A previously paired device cannot join a different operator's share.
+	// A second paired device cannot override the selected controller.
 	other, e := identity.LoadOrCreate(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
@@ -201,7 +200,7 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 	if e := engine.Revoke(ck.ID); e != nil {
 		t.Fatal(e)
 	}
-	// Even a newly granted identity cannot resume a revoked share.
+	// An in-flight revocation cannot be undone on the same engine.
 	if e = grants.Set(ck.ID, true); e != nil {
 		t.Fatal(e)
 	}

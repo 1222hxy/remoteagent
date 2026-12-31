@@ -54,11 +54,6 @@ func (h *Engine) Revoke(peer string) error {
 }
 
 func (h *Engine) Serve(ctx context.Context, listener net.Listener) error {
-	if h.controller != "" {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, h.until)
-		defer cancel()
-	}
 	connections := map[net.Conn]*connection{}
 	srv := &http.Server{
 		ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 20 * time.Second, IdleTimeout: 90 * time.Second,
