@@ -52,18 +52,31 @@ export default {
     }
 
     // Never reuse a stale "latest" response after changing the release layout.
-    const key = new Request(url.origin + "/single-file" + url.pathname);
+    const range = file && request.method === "GET" ? request.headers.get("Range") : null;
+    if (range && !/^bytes=(?:\d{1,16}-\d{0,16}|-\d{1,16})$/.test(range)) return error(416);
+    const validator = range && request.headers.get("If-Range");
+    const key = new Request(url.origin + "/single-file" + url.pathname,
+      range ? {headers: {Range: range}} : {});
     const cache = caches.default;
     const hit = await cache.match(key);
-    if (hit) return request.method === "HEAD" ? new Response(null, hit) : hit;
+    if (hit && (!validator || validator === hit.headers.get("ETag")) &&
+        (!range || hit.status === 206 || hit.status === 416)) {
+      return request.method === "HEAD" ? new Response(null,hit) : hit;
+    }
 
     // GitHub redirects to a signed release asset. Resolve it at the edge.
+    const upstream = new Headers({"User-Agent":"RemoteAgent-Downloads", "Accept-Encoding":"identity"});
+    if (range) upstream.set("Range",range);
+    if (validator && /^"[^"\r\n]{1,160}"$/.test(validator)) upstream.set("If-Range",validator);
+    else if (validator) upstream.delete("Range");
     const asset = await fetch(update?.url ?? releases + "latest/download/" + file, {
       method: file ? request.method : "GET",
       redirect: "follow",
-      headers: { "User-Agent": "RemoteAgent-Downloads", "Accept-Encoding": "identity" },
+      headers: upstream,
     }).catch(() => null);
-    if (!asset || asset.status !== 200 || (file && asset.headers.get("Content-Type")?.startsWith("text/"))) {
+    if (range && asset?.status === 416) return error(416);
+    const partial = range && asset?.status === 206;
+    if (!asset || (!partial && asset.status !== 200) || (file && asset.headers.get("Content-Type")?.startsWith("text/"))) {
       return error(502);
     }
     if (!file) {
@@ -76,14 +89,22 @@ export default {
 
     const headers = new Headers({
       "Content-Type": "application/octet-stream",
+      "Accept-Ranges": "bytes",
       "Content-Disposition": `attachment; filename="${file}"`,
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": update ? "public, max-age=86400" : "public, max-age=300",
     });
     const size = asset.headers.get("Content-Length");
     if (size) headers.set("Content-Length", size);
-    const response = new Response(asset.body, { headers });
-    if (request.method === "GET") ctx.waitUntil(cache.put(key, response.clone()));
+    const etag = asset.headers.get("ETag");
+    if (etag) headers.set("ETag",etag);
+    if (partial) {
+      const contentRange = asset.headers.get("Content-Range");
+      if (!contentRange || !/^bytes \d+-\d+\/\d+$/.test(contentRange)) return error(502);
+      headers.set("Content-Range",contentRange);
+    }
+    const response = new Response(asset.body, { headers, status: asset.status });
+    if (request.method === "GET" && !range) ctx.waitUntil(cache.put(key, response.clone()));
     return response;
   },
 } satisfies ExportedHandler;

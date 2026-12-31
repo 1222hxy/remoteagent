@@ -14,6 +14,9 @@ test("updates stay on the download domain and only proxy matching release files"
     upstream.push(url);
     assert.equal(options.redirect, "follow");
     assert.equal(new Headers(options.headers).has("authorization"), false);
+    if (new Headers(options.headers).get("range") === "bytes=1-2") {
+      return new Response(new Uint8Array([2,3]), {status:206,headers:{"Content-Range":"bytes 1-2/3"}});
+    }
     if (url.endsWith("/latest/download/update.json")) return Response.json(release);
     return new Response(new Uint8Array([1,2,3]));
   });
@@ -24,6 +27,14 @@ test("updates stay on the download domain and only proxy matching release files"
   }
   assert.equal((await request("updates/latest","POST")).status, 405);
   assert.equal(upstream.length, 0);
+  const part = () => proxy.fetch(new Request("https://ra.cocoseek.xyz/dl/RemoteAgent.exe",
+    {headers:{Range:"bytes=1-2"}}), {}, {waitUntil(){}});
+  const segment = await part();
+  assert.equal(segment.status,206);
+  assert.equal(segment.headers.get("Content-Range"),"bytes 1-2/3");
+  assert.deepEqual([...new Uint8Array(await segment.arrayBuffer())],[2,3]);
+  assert.equal(hits.size,0);
+  upstream.length=0;
   const info = await request("updates/latest");
   assert.deepEqual(await info.json(), {...release, assets: [file]});
   assert.equal((await request("updates/latest", "HEAD")).body, null);
