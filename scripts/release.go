@@ -4,7 +4,9 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"crypto/sha256"
 	"flag"
 	"fmt"
@@ -45,8 +47,18 @@ func release(out string) error {
 	}
 	docs = append(docs, "README.md", "examples/host.json", "examples/controller.json", "workers/README.md")
 	var sums strings.Builder
+	pack := func(name string, files []entry, write func(io.Writer, []entry) error) error {
+		sum, err := archive(filepath.Join(out, name), files, write)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&sums, "%x  %s\n", sum, name)
+		fmt.Println(filepath.Join(out, name))
+		return nil
+	}
+	license := entry{"LICENSE", "LICENSE", 0644}
 	for _, target := range []string{"windows-amd64", "linux-amd64", "workers"} {
-		files := []entry{{"LICENSE", "LICENSE", 0644}}
+		files := []entry{license}
 		if target == "workers" {
 			// Bundle sources only. Never walk node_modules or local configuration.
 			for _, name := range []string{
@@ -61,14 +73,17 @@ func release(out string) error {
 				return err
 			}
 			goos, arch, _ := strings.Cut(target, "-")
-			args := []string{"build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", dir}
-			for _, name := range []string{"ractl", "ra-host", "ra-relay"} {
-				args = append(args, "./cmd/"+name)
+			binary := func(name string) entry {
 				if goos == "windows" {
 					name += ".exe"
 				}
 				// Set the archive mode explicitly even when building Linux on Windows.
-				files = append(files, entry{filepath.Join(dir, name), name, 0755})
+				return entry{filepath.Join(dir, name), name, 0755}
+			}
+			args := []string{"build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", dir}
+			for _, name := range []string{"ractl", "ra-host", "ra-relay"} {
+				args = append(args, "./cmd/"+name)
+				files = append(files, binary(name))
 			}
 			cmd := exec.Command("go", args...)
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+arch, "GOAMD64=v1")
@@ -80,18 +95,20 @@ func release(out string) error {
 			if err != nil {
 				return err
 			}
+			// A stable asset name keeps the one-line install independent of the version.
+			hostFiles := append([]entry{binary("ra-host"), license}, notices...)
+			if err := pack("ra-host-"+target+".tgz", hostFiles, writeHost); err != nil {
+				return err
+			}
 			files = append(files, notices...)
 			for _, name := range docs {
 				files = append(files, entry{name, filepath.ToSlash(name), 0644})
 			}
 		}
 		name := fmt.Sprintf("remoteagent-%s-%s.zip", version.Current, target)
-		sum, err := archive(filepath.Join(out, name), files)
-		if err != nil {
+		if err := pack(name, files, writeZip); err != nil {
 			return err
 		}
-		fmt.Fprintf(&sums, "%x  %s\n", sum, name)
-		fmt.Println(filepath.Join(out, name))
 	}
 	return os.WriteFile(filepath.Join(out, "SHA256SUMS"), []byte(sums.String()), 0644)
 }
@@ -130,7 +147,7 @@ func licenses(env []string) ([]entry, error) {
 	return files, nil
 }
 
-func archive(path string, files []entry) ([]byte, error) {
+func archive(path string, files []entry, write func(io.Writer, []entry) error) ([]byte, error) {
 	f, err := os.CreateTemp(filepath.Dir(path), ".release-*.tmp")
 	if err != nil {
 		return nil, err
@@ -138,13 +155,7 @@ func archive(path string, files []entry) ([]byte, error) {
 	defer os.Remove(f.Name())
 	defer f.Close()
 	digest := sha256.New()
-	z := zip.NewWriter(io.MultiWriter(f, digest))
-	for _, file := range files {
-		if err := file.add(z); err != nil {
-			return nil, err
-		}
-	}
-	if err := z.Close(); err != nil {
+	if err := write(io.MultiWriter(f, digest), files); err != nil {
 		return nil, err
 	}
 	if err := f.Close(); err != nil {
@@ -156,7 +167,45 @@ func archive(path string, files []entry) ([]byte, error) {
 	return digest.Sum(nil), nil
 }
 
-func (e entry) add(z *zip.Writer) error {
+func writeHost(out io.Writer, files []entry) error {
+	gz := gzip.NewWriter(out)
+	t := tar.NewWriter(gz)
+	for _, file := range files {
+		info, err := os.Lstat(file.source)
+		if err != nil {
+			return err
+		}
+		if err := t.WriteHeader(&tar.Header{Name: "ra-bin/" + file.name, Mode: int64(file.mode), Size: info.Size()}); err != nil {
+			return err
+		}
+		if err := file.copyTo(t); err != nil {
+			return err
+		}
+	}
+	if err := t.Close(); err != nil {
+		return err
+	}
+	return gz.Close()
+}
+
+func writeZip(out io.Writer, files []entry) error {
+	z := zip.NewWriter(out)
+	for _, file := range files {
+		// A fixed ZIP epoch keeps the archive independent of local build times.
+		h := &zip.FileHeader{Name: file.name, Method: zip.Deflate, Modified: time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)}
+		h.SetMode(file.mode)
+		w, err := z.CreateHeader(h)
+		if err != nil {
+			return err
+		}
+		if err := file.copyTo(w); err != nil {
+			return err
+		}
+	}
+	return z.Close()
+}
+
+func (e entry) copyTo(out io.Writer) error {
 	info, err := os.Lstat(e.source)
 	if err != nil {
 		return err
@@ -169,13 +218,6 @@ func (e entry) add(z *zip.Writer) error {
 		return err
 	}
 	defer in.Close()
-	// A fixed ZIP epoch keeps the archive independent of local build times.
-	h := &zip.FileHeader{Name: e.name, Method: zip.Deflate, Modified: time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)}
-	h.SetMode(e.mode)
-	out, err := z.CreateHeader(h)
-	if err != nil {
-		return err
-	}
 	_, err = io.Copy(out, in)
 	return err
 }
