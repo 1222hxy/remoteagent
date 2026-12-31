@@ -21,7 +21,7 @@ func redactJSON(v any, depth int) any {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, value := range x {
-			if secretField.MatchString(k) {
+			if k == "old_text" || k == "new_text" || secretField.MatchString(k) {
 				x[k] = "[redacted]"
 			} else {
 				x[k] = redactJSON(value, depth+1)

@@ -339,15 +339,8 @@ func (m *Manager) Preview(owner, id string, previous int64) (p.Status, time.Time
 	return s, j.finished, tail, j.result, true
 }
 
-func (j *job) read(ctx context.Context, q p.Request) p.Response {
-	if q.Offset < 0 || q.WaitMS < 0 || q.WaitMS > 5000 {
-		return p.Fail(p.Invalid, "无效的读取位置或等待时长")
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if q.Offset > j.log.end {
-		return p.Fail(p.Invalid, "读取位置超出输出范围")
-	}
+// Called with j.mu held. Release it while waiting for new output or exit.
+func (j *job) waitOutput(ctx context.Context, q p.Request) {
 	if q.Offset == j.log.end && !j.st.Done() && q.WaitMS > 0 {
 		if j.event == nil {
 			j.event = make(chan struct{})
@@ -363,6 +356,18 @@ func (j *job) read(ctx context.Context, q p.Request) p.Response {
 		timer.Stop()
 		j.mu.Lock()
 	}
+}
+
+func (j *job) read(ctx context.Context, q p.Request) p.Response {
+	if q.Offset < 0 || q.WaitMS < 0 || q.WaitMS > 5000 {
+		return p.Fail(p.Invalid, "无效的读取位置或等待时长")
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if q.Offset > j.log.end {
+		return p.Fail(p.Invalid, "读取位置超出输出范围")
+	}
+	j.waitOutput(ctx, q)
 	r := j.response()
 	j.log.read(r.Status, q.Offset)
 	if j.st.Done() {

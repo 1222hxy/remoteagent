@@ -60,7 +60,7 @@ func (l *activityLog) begin(id, tool string, args mcpArgs) *Activity {
 		if dst := field("destination"); dst != "" {
 			a.Detail += " -> " + dst
 		}
-	case "list_files", "read_file", "write_file", "get_file_info", "grep_files", "search_files", "read_lines", "download_file":
+	case "list_files", "read_file", "write_file", "get_file_info", "grep_files", "search_files", "read_lines", "download_file", "directory_tree", "edit_file":
 		a.Detail = field("path")
 	case "list_processes", "list_software":
 		a.Detail = field("query")
@@ -90,7 +90,7 @@ func (l *activityLog) begin(id, tool string, args mcpArgs) *Activity {
 
 func submitsWork(tool string) bool {
 	switch tool {
-	case "run_command", "download_file", "list_software", "list_disks", "get_hardware", "list_processes", "search_files", "grep_files", "read_lines", "list_files":
+	case "run_command", "download_file", "list_software", "list_disks", "get_hardware", "list_processes", "search_files", "grep_files", "read_lines", "list_files", "read_multiple_files", "directory_tree", "edit_file":
 		return true
 	}
 	return false

@@ -19,7 +19,7 @@ func (h *Engine) dispatchMCP(ctx context.Context, id, tool string, a mcpArgs) p.
 		return h.download(ctx, id, a)
 	case "list_software":
 		return h.softwarePage(ctx, id, a)
-	case "list_disks", "get_hardware", "list_processes", "search_files", "grep_files", "read_lines", "list_files":
+	case "list_disks", "get_hardware", "list_processes", "search_files", "grep_files", "read_lines", "list_files", "read_multiple_files", "directory_tree", "edit_file":
 		wait := 1000
 		if !a.take("yield_time_ms", &wait) || wait < 0 || wait > 5000 {
 			return p.Fail(p.Invalid, "等待时长应为 0 到 5000 毫秒")

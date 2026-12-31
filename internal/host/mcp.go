@@ -102,6 +102,14 @@ func (h *Engine) mcpTool(ctx context.Context, id, tool string, a mcpArgs) p.Resp
 			"state": "local_action_required", "executed": false,
 			"message": "请提醒用户在被控电脑核对命令，手动确认 Windows UAC 并在本机管理员 PowerShell 中执行。未自动执行。",
 		})
+	case "wait_tasks":
+		return h.waitTasks(ctx, a)
+	case "read_multiple_files":
+		return readMultiple(ctx, a)
+	case "directory_tree":
+		return directoryTree(ctx, a)
+	case "edit_file":
+		return h.editFile(ctx, a)
 	case "write_stdin":
 		return h.writeStdin(ctx, id, a)
 	case "get_task_history":
@@ -157,6 +165,16 @@ func (h *Engine) mcpTool(ctx context.Context, id, tool string, a mcpArgs) p.Resp
 			q.Op = "read"
 			if !a.take("max_bytes", &maxBytes) || maxBytes < 4 || maxBytes > 8192 || !a.take("offset", &q.Offset) || q.Offset < 0 || !a.take("yield_time_ms", &q.WaitMS) || q.WaitMS < 0 || q.WaitMS > 5000 {
 				break
+			}
+			mode := "raw"
+			if a["filter"] != nil {
+				mode = "tail"
+			}
+			if !a.take("mode", &mode) {
+				break
+			}
+			if mode != "raw" {
+				return h.compactOutput(ctx, q, a, mode, maxBytes)
 			}
 		}
 		if len(a) == 0 {

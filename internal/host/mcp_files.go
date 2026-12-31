@@ -60,7 +60,7 @@ func (h *Engine) fileTool(ctx context.Context, id, tool string, a mcpArgs) p.Res
 		if !a.take("length", &length) || length < 1 || length > limit || len(a) != 0 {
 			return p.Fail(p.Invalid, "读取长度应在 1 到 %d 字节之间", limit)
 		}
-		return readFile(path, encoding, offset, length)
+		return readFile(path, encoding, offset, length, false)
 	case "write_file":
 		var data string
 		if _, present := a["total_bytes"]; present {
@@ -162,7 +162,7 @@ func regularFile(path string) (os.FileInfo, error) {
 	return info, err
 }
 
-func readFile(path, encoding string, offset int64, length int) p.Response {
+func readFile(path, encoding string, offset int64, length int, textOnly bool) p.Response {
 	info, err := regularFile(path)
 	if err != nil {
 		return fileError(err)
@@ -196,6 +196,9 @@ func readFile(path, encoding string, offset int64, length int) p.Response {
 			return p.Fail(p.Invalid, "无法读取完整 UTF-8 字符，请调整范围或使用 base64")
 		}
 		content = string(data)
+		if textOnly && strings.ContainsRune(content, 0) {
+			return p.Fail(p.Invalid, "请用 read_file 读取二进制文件")
+		}
 	} else {
 		content = base64.StdEncoding.EncodeToString(data)
 	}

@@ -108,7 +108,7 @@ test("Streamable HTTP negotiation and discovery for 2025 clients", async () => {
   }
   const init = await request("initialize", { protocolVersion, capabilities: {}, clientInfo: { name: "legacy", version: "1" } });
   assert.equal(init.protocolVersion, protocolVersion);
-  assert.equal((await request("tools/list", {})).tools.length, 27);
+  assert.equal((await request("tools/list", {})).tools.length, 31);
   const list = await request("tools/call", { name: "list_devices", arguments: {} });
   assert.deepEqual(JSON.parse(list.content[0].text).devices, []);
 });
@@ -116,13 +116,13 @@ test("Streamable HTTP negotiation and discovery for 2025 clients", async () => {
 test("discover all tools offline and call a simulated device over WebSocket", async t => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(t => t.name).sort(), [
-    "create_pairing_code", "download_file", "get_disk", "get_file_info", "get_hardware", "get_system",
+    "create_pairing_code", "directory_tree", "download_file", "edit_file", "get_disk", "get_file_info", "get_hardware", "get_system",
     "get_task_history", "get_task_status", "grep_files", "list_devices", "list_disks", "list_files",
-    "list_processes", "list_software", "manage_file", "read_file", "read_lines", "read_task_output",
+    "list_processes", "list_software", "manage_file", "read_file", "read_lines", "read_multiple_files", "read_task_output",
     "request_admin_pwsh", "revoke_pairing", "run_command", "search_files", "set_device_note", "stop_task", "take_screenshot",
-    "write_file", "write_stdin",
+    "wait_tasks", "write_file", "write_stdin",
   ]);
-  for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, !["create_pairing_code", "revoke_pairing", "request_admin_pwsh", "run_command", "stop_task", "write_file", "manage_file", "download_file", "set_device_note", "write_stdin"].includes(tool.name));
+  for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, !["create_pairing_code", "revoke_pairing", "request_admin_pwsh", "run_command", "stop_task", "edit_file", "write_file", "manage_file", "download_file", "set_device_note", "write_stdin"].includes(tool.name));
   assert.deepEqual((await call("list_devices")).devices, []);
   const connect = name => mf.dispatchFetch("https://local.invalid/v2/device", { headers: {
     Upgrade: "websocket", Authorization: "Bearer " + deviceToken,
@@ -337,6 +337,24 @@ test("real ra-host reports metrics and transfers files and runs commands through
   assert.equal((await resultOf(search)).matches[0].path, "demo.txt");
   assert.equal((await call("grep_files", { ...args, path: "transfer", query: "世界" })).matches[0].line, 2);
   assert.deepEqual((await call("read_lines", { ...text, start_line: 2 })).lines, ["世界"]);
+  const batch = await call("read_multiple_files", { ...args, paths: [text.path, "transfer/missing"], yield_time_ms: 0 });
+  const tree = await call("directory_tree", { ...args, path: "transfer", yield_time_ms: 0 });
+  const waited = await call("wait_tasks", { ...args, task_ids: [batch.task_id, tree.task_id], mode: "all", yield_time_ms: 5000 });
+  assert.ok(waited.ready && !waited.timed_out);
+  assert.equal(waited.completed, 2);
+  assert.deepEqual(waited.tasks.map(t => t.task_id), [batch.task_id, tree.task_id]);
+  const files = (await resultOf(batch)).files;
+  assert.equal(files[0].data, "hello\n世界\n");
+  assert.equal(files[1].error.code, "not_found");
+  assert.deepEqual((await resultOf(tree)).entries, ["demo.txt"]);
+  const edit = { ...text, edits: [{old_text: "hello", new_text: "你好"}, {old_text: "世界", new_text: "world"}] };
+  const plan = await resultOf(await call("edit_file", { ...edit, dry_run: true }));
+  assert.equal(plan.applied, false);
+  assert.equal((await call("read_file", text)).data, files[0].data);
+  const changed = await resultOf(await call("edit_file", { ...edit, expected_sha256: plan.before_sha256 }));
+  assert.ok(changed.applied);
+  assert.equal(changed.after_sha256, plan.after_sha256);
+  assert.equal((await call("read_file", text)).data, "你好\nworld\n");
   const input = await call("run_command", { ...args, interactive: true, command: process.platform === "win32"
     ? "[Console]::WriteLine([Console]::ReadLine())" : "read x; echo \"$x\"" });
   const interactive = { ...args, task_id: input.task_id };
@@ -354,6 +372,18 @@ test("real ra-host reports metrics and transfers files and runs commands through
   assert.ok((await call("get_task_status", args)).tasks.some(t => t.task_id === task_id && t.request_id));
   const output = await call("read_task_output", task);
   assert.equal(output.chunks.map(c => c.text).join("").trim(), hostname());
+  const log = await call("run_command", { ...args, command: "echo build; echo error-demo; echo done" });
+  const finished = await call("wait_tasks", { ...args, task_ids: [log.task_id], yield_time_ms: 5000 });
+  assert.ok(finished.ready);
+  const view = { ...args, task_id: log.task_id };
+  const summary = await call("read_task_output", { ...view, mode: "summary" });
+  assert.equal(summary.error_lines, 1);
+  assert.deepEqual(summary.lines.map(l => l.text), ["build", "error-demo", "done"]);
+  const errors = await call("read_task_output", { ...view, mode: "errors", context_lines: 0 });
+  assert.deepEqual(errors.lines.map(l => l.text), ["error-demo"]);
+  assert.match((await call("read_task_output", { ...view, offset: errors.lines[0].offset })).chunks[0].text, /^error-demo/);
+  const tail = await call("read_task_output", { ...view, mode: "tail", lines: 1, filter: "build|done" });
+  assert.deepEqual(tail.lines.map(l => l.text), ["done"]);
   assert.deepEqual((await call("read_task_output", { ...task, offset: output.next_offset })).chunks, []);
   const history = await call("get_task_history", args);
   assert.ok(history.tasks.some(t => t.task_id === task_id));

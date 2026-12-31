@@ -62,6 +62,18 @@
 3. `list_software` 缓存整份本地清单两分钟，先筛选再分页。过期后立即返回已有页面和 `refresh_task_id`，后台更新。同一时刻的扫描共享一次采集。使用 `refresh: true` 强制异步刷新。Windows 按卸载注册表列出桌面程序，无需等待 WinGet 软件源，便携软件或部分商店应用可能缺失。
 4. 软件扫描最多运行一分钟，其他后台查询最多两分钟。命令和下载可选更长执行时限，不受单次请求等待时间限制。
 
+### 等待多个任务
+
+`wait_tasks` 同时等候同一设备的 1 到 32 个不重复的任务编号，适用于命令、下载和异步查询。例如同时等待两项工作，最多等 3 秒。
+
+```json
+{"device":"pc-12345678","task_ids":["11111111111111111111111111111111","22222222222222222222222222222222"],"mode":"any","yield_time_ms":3000}
+```
+
+- `any`（默认）在任一任务结束时返回，`all` 等到全部结束。等待默认 1000 毫秒，可设为 0 到 5000，0 立即查询。
+- `tasks` 按输入顺序列出状态，`completed` 是结束的任务数。失败、取消和执行超时也算结束，请检查各自的状态和退出码。`ready` 表示等待条件已满足。下一次用 `any` 时只传还在运行的编号。
+- `timed_out: true` 只表示本次等待到期，任务仍会运行。编号不存在或已过期会返回 `not_found`，可用 `get_task_status` 重新查询有效编号。结果仍通过 `read_task_output` 单独获取。
+
 ### 截图与文件
 
 以下功能需要 `control: true`。文件相对路径从启动执行端的工作目录算起，也可使用目标机的绝对路径。
@@ -70,6 +82,9 @@
 | --- | --- |
 | `take_screenshot` | Windows 桌面或 Linux X11 图形会话。默认 `display: 0` 为主屏，返回 JPEG 图片、像素尺寸和显示器总数。大图自动缩小，无可用桌面或 Wayland 会话返回不支持。 |
 | `list_files` | 可选 `path`、`offset` 和 `limit`。按名称排序，每页默认 50 项，最多 100 项。返回大小、修改时间和目录标记。 |
+| `directory_tree` | 从 `path` 开始按相对路径展示树，目录以 `/` 结尾，不跟随符号链接。深度 `depth` 默认 3，最大 12。默认跳过点开头的文件和目录，传 `hidden: true` 可包含。用 `exclude` 按名称排除目录或文件，例如 `["node_modules","dist"]`。按 `next_offset` 翻页，每页默认 200 项，最多 500 项。 |
+| `read_multiple_files` | `paths` 接受 1 到 16 个文件，按顺序返回 `files`。每个文件最多读取 `max_bytes_per_file` 字节（默认 4096，范围 4 到 16384）。每项独立返回 UTF-8 内容或错误。若 `has_more` 为真，用 `paths.slice(next_index)` 请求剩余文件。单个文件未读完时用 `read_file` 从该项的 `next_offset` 继续。 |
+| `edit_file` | 在同一个 UTF-8 文件内依次应用 1 到 16 处替换，文件上限 2 MiB。每项 `old_text` 在上一步结果中必须且只能出现一次，`new_text` 可为空。任一项不匹配时原文件不变。 |
 | `search_files` | 在 `path` 目录树内按文件名通配符 `pattern` 查找，例如 `*.log`。默认忽略大小写和点开头的目录或文件，可用 `case_sensitive` 和 `hidden` 调整。 |
 | `grep_files` | 使用 Go 正则表达式 `query` 搜索 UTF-8 内容，返回相对路径、行号和预览，可用 `pattern` 过滤文件名。跳过二进制和大于 2 MiB 的文件。 |
 | `get_file_info` | 返回文件或目录类型、字节大小、修改时间、模式，链接显示目标。 |
@@ -78,6 +93,14 @@
 | `read_file` | 指定 `path`，可指定字节起点 `offset` 和长度 `length`。默认 `encoding: "utf8"`，每次最多 16 KiB。二进制文件用 `"base64"`，每次最多 64 KiB。按 `next_offset` 续读到 `eof`。 |
 | `write_file` | 指定 `path`、`data` 和可选的 `encoding`。每块解码后最多 64 KiB。首块默认新建文件，替换已有文件需要显式传 `overwrite: true`。后续块的 `offset` 必须等于当前文件长度，按响应的 `next_offset` 续传。 |
 | `manage_file` | 指定 `path` 和 `action`。用 `mkdir` 新建目录，用 `move` 和 `destination` 在同一文件系统中移动或改名，目标不能已存在。用 `delete` 删除文件或空目录，不递归。 |
+
+目录树、批量读取和精确编辑均支持 `yield_time_ms`。返回 `task_id` 时按后台任务处理。例如预览一次编辑。
+
+```json
+{"device":"pc-12345678","path":"settings.txt","dry_run":true,"edits":[{"old_text":"theme=dark","new_text":"theme=light"},{"old_text":"size=12","new_text":"size=14"}]}
+```
+
+预览返回行号、替换前后片段和文件摘要。将 `before_sha256` 作为 `expected_sha256`，改为 `dry_run: false` 即可按预览版本写入。默认直接应用。换行符也按原文匹配。写入采用同目录临时文件替换，避免同时用外部编辑器写入同一文件。若回执丢失，先检查文件内容或任务状态。
 
 搜索用 `offset` 和 `limit` 分页，单次最多遍历 10 万项、读取 64 MiB 内容或搜索 10 秒。`partial` 或 `skipped` 表示结果可能不全，请缩小目录重查。
 
@@ -90,6 +113,24 @@
 1. 选择「管理员请求」，在「概览」核对提议的命令。预览可能脱敏，内容不完整时请先确认原文。
 2. 在两分钟内按 **A** 请求打开空白管理员 PowerShell 7，在 Windows UAC 提示中手动确认或取消。快捷键仅使用全机安装的 `Program Files\PowerShell\7\pwsh.exe`。使用个人安装或逐行模式时，直接在开始菜单中选择 PowerShell 7 的「以管理员身份运行」。
 3. 确认理解操作后，在独立窗口中自行执行。RemoteAgent 不会把命令传给该窗口，也不会创建可远程输入的任务或回传窗口输出。完成后请关闭管理员窗口。
+
+### 压缩命令输出
+
+`read_task_output` 省略 `mode` 默认沿用 `raw`，可读取原始分流输出或结构化任务的 `result`。以下三个视图仅适用于命令输出，合并标准输出和错误流，移除 ANSI 控制序列，折叠相邻重复行。
+
+| 模式 | 用途 |
+| --- | --- |
+| `summary` | 统计日志并优先返回疑似错误及上下文，未发现错误时显示末尾最多 5 组。 |
+| `errors` | 只返回疑似错误及前后各 `context_lines` 行，默认 2，可设 0 到 5。 |
+| `tail` | 查看最近输出。用 `lines` 控制各压缩视图的最大行组数，默认 40，范围 1 到 200。 |
+
+```json
+{"device":"pc-12345678","task_id":"11111111111111111111111111111111","mode":"tail","filter":"(?i)epoch|loss","lines":10}
+```
+
+`filter` 是 Go 正则，先过滤再压缩。只传过滤条件时自动用 `tail`。压缩模式从 `offset` 扫到当前保留日志末尾，`next_offset` 用于增量读取。每条 `lines` 记录含原始字节偏移 `offset`、文本 `text` 和可选重复次数 `repeat`。可将某行的偏移传给 `raw` 回读原文。每行预览最多 1024 字节，文本总量受 `max_bytes` 限制。`truncated` 表示有截断，`gap` 表示原始缓存已有部分被覆盖。
+
+`error_lines` 和 `pass_lines` 根据日志关键词统计行数，测试结果请以原始报告和退出码为准。
 
 ### 直接执行命令
 

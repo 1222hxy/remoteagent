@@ -1,9 +1,9 @@
 const namePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
-export const writes = new Set(["run_command", "request_admin_pwsh", "stop_task", "write_file", "manage_file", "write_stdin", "download_file"]);
-const controlTools = new Set([...writes, "take_screenshot", "list_files", "read_file", "get_file_info", "search_files", "grep_files", "read_lines"]);
+export const writes = new Set(["run_command", "request_admin_pwsh", "stop_task", "write_file", "manage_file", "write_stdin", "download_file", "edit_file"]);
+const controlTools = new Set([...writes, "take_screenshot", "list_files", "read_file", "get_file_info", "search_files", "grep_files", "read_lines", "read_multiple_files", "directory_tree"]);
 const tools = new Set([
   "get_system", "get_hardware", "get_disk", "list_processes", "list_software",
-  "get_task_status", "read_task_output", "list_disks", "get_task_history", ...controlTools,
+  "wait_tasks", "get_task_status", "read_task_output", "list_disks", "get_task_history", ...controlTools,
 ]);
 
 export function lostReply(tool: string, message: string) {

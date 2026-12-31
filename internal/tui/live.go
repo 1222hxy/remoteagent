@@ -114,7 +114,7 @@ func sameGroup(a, b host.Activity) bool {
 		return false
 	}
 	switch a.Tool {
-	case "get_system", "get_disk", "get_hardware", "list_disks", "list_processes", "list_software", "get_task_status", "read_task_output", "take_screenshot", "list_files", "get_file_info", "read_file", "read_lines", "get_task_history":
+	case "get_system", "get_disk", "get_hardware", "list_disks", "list_processes", "list_software", "get_task_status", "read_task_output", "take_screenshot", "list_files", "get_file_info", "read_file", "read_lines", "get_task_history", "wait_tasks", "directory_tree", "read_multiple_files":
 		return true
 	}
 	return false
@@ -299,6 +299,7 @@ var liveNames = map[string][2]string{
 	"list_files": {"浏览目录", "Directory"}, "read_file": {"读取文件", "Read file"}, "write_file": {"写入文件", "Write file"},
 	"manage_file": {"管理文件", "Manage file"}, "stop_task": {"终止任务", "Stop task"},
 	"get_task_status": {"任务状态", "Task status"}, "read_task_output": {"读取输出", "Read output"},
+	"directory_tree": {"目录树", "Directory tree"}, "read_multiple_files": {"批量读取", "Read files"}, "edit_file": {"编辑文件", "Edit file"}, "wait_tasks": {"等待任务", "Wait for tasks"},
 }
 
 func (m *livePanel) label(a host.Activity) string {
