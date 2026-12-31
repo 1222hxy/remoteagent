@@ -1,7 +1,14 @@
+import { mcpRequest } from "./mcp.ts";
+export { DeviceHub } from "./device-hub.ts";
+
 interface Env {
   ACCESS_TOKEN: string;
   HOST_TOKEN: string;
   PAIRS: DurableObjectNamespace;
+  DEVICES: DurableObjectNamespace;
+  MCP_HOST_TOKEN?: string;
+  ACCESS_TEAM?: string;
+  ACCESS_AUD?: string;
 }
 
 const maxLinks = 16;
@@ -121,16 +128,58 @@ export class AssistancePair implements DurableObject {
   webSocketError(ws: WebSocket): void { this.closeLink(ws, 1011); }
 }
 
+async function device(request: Request, env: Env, token: string): Promise<Response> {
+  const headers = new Headers({ Upgrade: "websocket" });
+  const auth = request.headers.get("Authorization");
+  if (!authorized(auth, token)) {
+    const deviceToken = auth?.match(/^Bearer (ra_device_[a-f0-9]{64})$/)?.[1];
+    if (!deviceToken) return reject(401, { "WWW-Authenticate": "Bearer" });
+    const digest = await crypto.subtle.digest("SHA-256", encoder.encode(deviceToken));
+    headers.set("X-RA-Device-Key", Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join(""));
+  }
+  for (const key of ["Name", "OS", "Platform", "Arch", "Version", "Control"]) {
+    const value = request.headers.get("X-RA-" + key);
+    if (value) headers.set("X-RA-" + key, value);
+  }
+  // Never transparently retry an upgrade or a task on another connection.
+  try {
+    return await env.DEVICES.getByName("personal").fetch("https://hub.invalid/v2/device", { headers });
+  } catch {
+    return reject(503);
+  }
+}
+
 export default {
-  async fetch(request, env): Promise<Response> {
+  async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname !== "/v2/ws") return reject(404);
+    const mcp = url.pathname === "/mcp";
+    const pair = url.pathname === "/v2/pair";
+    if (!mcp && !pair && url.pathname !== "/v2/ws" && url.pathname !== "/v2/device") return reject(404);
     if (url.protocol !== "https:" || /[?#]/.test(request.url)) return reject(400);
+    if (url.pathname !== "/v2/ws") {
+      const token = env.MCP_HOST_TOKEN;
+      if (!env.ACCESS_TEAM || !env.ACCESS_AUD || !env.DEVICES || !token || !validToken(token) ||
+          token === env.ACCESS_TOKEN || token === env.HOST_TOKEN) return reject(503);
+      if (mcp) return mcpRequest(request, env.ACCESS_TEAM, env.ACCESS_AUD, env.DEVICES, ctx);
+      if (pair) {
+        if (request.method !== "POST") return reject(405, { Allow: "POST" });
+        const auth = request.headers.get("Authorization") ?? "";
+        const key = request.headers.get("X-RA-Device-Key") ?? "";
+        if (!/^Bearer [0-9]{6}$/.test(auth) || !/^[a-f0-9]{64}$/.test(key)) return reject(401);
+        try {
+          return await env.DEVICES.getByName("personal").fetch("https://hub.invalid/redeem", {
+            method: "POST", headers: { Authorization: auth, "X-RA-Device-Key": key },
+          });
+        } catch {
+          return reject(503);
+        }
+      }
+    }
     if (request.method !== "GET") return reject(405, { Allow: "GET" });
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return reject(426, { Upgrade: "websocket" });
     }
 
-    return join(request, env);
+    return url.pathname === "/v2/device" ? device(request, env, env.MCP_HOST_TOKEN!) : join(request, env);
   },
 } satisfies ExportedHandler<Env>;

@@ -33,6 +33,28 @@ test("reject invalid handshakes and credentials before opening an object", async
   assert.equal(getByName.mock.callCount(), 0);
 });
 
+test("MCP is opt-in, isolates device credentials and keeps internal routes private", async t => {
+  const token = "m".repeat(32);
+  const fetch = t.mock.fn(() => new Response(null, { status: 409 }));
+  const getByName = t.mock.fn(() => ({ fetch }));
+  const env = { ...tokens, ACCESS_TEAM: "demo", ACCESS_AUD: "test", MCP_HOST_TOKEN: token, DEVICES: { getByName } };
+  const req = request("host", {
+    "X-RA-Name": "box", "Authorization": "Bearer " + token, Cookie: "private",
+  }, "/v2/device");
+  for (const path of ["/call", "/devices", "/mcp/ws"]) {
+    assert.equal((await worker.fetch(request("host", {}, path), env)).status, 404);
+  }
+  for (const config of [tokens, { ...env, ACCESS_TEAM: "" }, { ...env, MCP_HOST_TOKEN: tokens.HOST_TOKEN }]) {
+    assert.equal((await worker.fetch(req, config)).status, 503);
+    assert.equal((await worker.fetch(new Request("https://edge.invalid/mcp"), config)).status, 503);
+  }
+  assert.equal(getByName.mock.callCount(), 0);
+  assert.equal((await worker.fetch(req, env)).status, 409);
+  assert.deepEqual(getByName.mock.calls[0].arguments, ["personal"]);
+  assert.deepEqual(Object.fromEntries(fetch.mock.calls[0].arguments[1].headers),
+                   { upgrade: "websocket", "x-ra-name": "box" });
+});
+
 test("pass only the verified role to the named object", async (t) => {
   const fetch = t.mock.fn(() => new Response(null, { status: 503 }));
   const getByName = t.mock.fn(() => ({ fetch }));

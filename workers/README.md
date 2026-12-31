@@ -1,8 +1,8 @@
-# RemoteAgent 双端 WebSocket 入口
+# RemoteAgent Cloudflare Worker
 
 目标机和主控机都主动连接 `wss://<入口域名>/v2/ws`。目标端为选定的主控机打开等待连接。主控机加入后，两端在 WebSocket 内完成双向 TLS 身份验证。目标端核验设备身份和已保存的配对授权。
 
-Worker 只在两条已经打开的连接间传递二进制消息。它不连接外部源站，不执行命令，也不缓存离线消息。Cloudflare 会看到握手元数据、传输时间和消息长度。
+在原有 `/v2/ws` 中转通道，Worker 只在两条已经打开的连接间传递二进制消息。Cloudflare 会看到握手元数据、传输时间和消息长度。可选的 ChatGPT MCP 入口使用独立的设备连接。启用后，Worker 和 ChatGPT 会处理所调用工具的返回数据。
 
 ## 配置
 
@@ -11,8 +11,11 @@ Worker 只在两条已经打开的连接间传递二进制消息。它不连接�
 | `HOST_TOKEN` | Worker Secret，仅目标端和 Worker 持有。 |
 | `ACCESS_TOKEN` | Worker Secret，仅主控端和 Worker 持有。 |
 | `PAIRS` | `cloudflare.config.ts` 中已绑定的 Durable Object 类 `AssistancePair`，按设备对隔离。 |
+| `DEVICES` | 已绑定的 Durable Object 类 `DeviceHub`，管理个人部署的在线设备。 |
+| `MCP_HOST_TOKEN` | 启用 MCP 时增加的独立 Worker Secret，设备端对应 `RA_MCP_HOST_TOKEN`。 |
+| `ACCESS_TEAM`、`ACCESS_AUD` | 启用 MCP 时从部署配置读取的 Cloudflare Access 团队名和应用 AUD。 |
 
-两个令牌必须不同，各自独立随机生成，长度为 32 到 4096 个字符。建议分别使用 32 字节随机数的十六进制编码。Secret 中只保存令牌本身，省略 `Bearer ` 前缀。不要把令牌写入 URL、版本库、项目配置或日志。诊断时对整个 Authorization 头脱敏。
+各个令牌必须不同，各自独立随机生成，长度为 32 到 4096 个字符。建议分别使用 32 字节随机数的十六进制编码。Secret 中只保存令牌本身，省略 `Bearer ` 前缀。不要把令牌写入 URL、版本库、项目配置或日志。诊断时对整个 Authorization 头脱敏。
 
 ## 使用 Cloudflare 官方 CLI 部署
 
@@ -36,7 +39,25 @@ npx cf workers secrets list --worker remoteagent-ws-entry --profile PROFILE
 
 确认两个 Secret 已生效后，分别保管两端所需的令牌，删除临时合并文件。两端都填写同一个 HTTPS 根地址，程序会自动连接 `/v2/ws`。浏览器直接访问根路径返回 404，普通 HTTPS 请求访问 `/v2/ws` 返回 426。
 
-## 两端使用
+## 开启 ChatGPT MCP
+
+仅使用原有中转时保持原配置即可。个人使用的 MCP 和中转可以共用一个域名。以下设置使用与 Worker 相同 Cloudflare 账号下的 Zero Trust 组织。
+
+1. 在 Cloudflare Access 为 `worker.example.com/mcp` 创建自托管应用，允许自己的登录邮箱，按 [Managed OAuth 指南](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/) 开启 Managed OAuth 和动态客户端注册。应用路径只选 `/mcp`，否则设备和原有主控的 WebSocket 握手可能被登录页面拦截。
+2. 在注册设置允许 ChatGPT 的回调，按 [OpenAI 的认证说明](https://developers.openai.com/plugins/build/auth) 使用实际显示的回调地址。可能是 `https://chatgpt.com/connector_platform_oauth_redirect` 或 `https://chatgpt.com/connector/oauth/<callback_id>`。后者填实际编号。
+3. 将应用的 Audience (AUD) 和团队名加入 `deployment.local.json`。如果团队域名为 `my-team.cloudflareaccess.com`，只填写 `my-team`。环境变量 `RA_ACCESS_TEAM` 和 `RA_ACCESS_AUD` 优先。
+
+```json
+{"domain":"worker.example.com","accessTeam":"my-team","accessAud":"替换为应用 AUD"}
+```
+
+4. 将 `MCP_HOST_TOKEN` 加入上述临时 Secrets JSON，保留原有两个令牌，重新构建、预览并部署。确认保留 `AssistancePair` 并添加了 SQLite 类 `DeviceHub`。MCP 两项配置缺失或令牌无效时，新入口返回 503。
+5. 目标机设置 `RA_MCP_HOST_TOKEN` 后运行 `ra-host serve --mcp https://worker.example.com --name home-pc`。看到「MCP 设备 home-pc 已连接」后，在 [ChatGPT 插件](https://chatgpt.com/plugins) 里选择添加自定义 MCP 服务器，填写 `https://worker.example.com/mcp`，选择 OAuth，使用动态客户端注册，授权并安装。参考 [官方接入说明](https://developers.openai.com/api/docs/guides/custom-mcp-server)。
+6. 在新聊天用 `@RemoteAgent` 查询设备。若跳出登录页或无法发现工具，先检查 Access 对未登录的 MCP 请求是否返回带 `WWW-Authenticate` 的 401，以及应用 AUD 与团队名是否正确。设备 401 表示设备令牌不匹配，409 表示设备名已占用。
+
+启动 MCP 即启用完全控制，请先限制 Access 仅允许可信账号。该模式允许直接执行任意命令、截图、读写和传输文件，权限与目标机的执行端账户相同。升级时同步更新 Worker 和执行端，并刷新 MCP 工具列表。`DeviceHub` 在 SQLite 中保留最多 256 个设备别名的状态信息，断线后可查看最后在线时间。截图、文件和命令输出会经 Worker 返回，设备表不保存这些内容。完整使用说明见源码仓库或 Worker 压缩包中的 `docs/mcp.md`。
+
+## 原有中转的两端使用
 
 主控进程需要一个值等于 `ACCESS_TOKEN` 的环境变量，例如 `RA_BOX_WS`。目标端只设置与 `HOST_TOKEN` 对应的 `RA_WORKERS_HOST_TOKEN`。先在主控运行 `ractl device id`，在目标端通过可信方式核验打印出的完整指纹。下例需要替换示例域名和指纹。
 
@@ -55,7 +76,7 @@ ractl device info build-box --json
 
 如需同时支持直连，在目标端启动参数中加入 `--listen 192.168.1.25:8942`，主控端在上述配对参数中加入 `--address 192.168.1.25:8942`。已登记设备用 `ractl route set build-box` 替代 `ractl device pair build-box`，保留同一组网络参数。主控优先使用直连，直连流量不经 Worker。
 
-## 握手和限制
+## 原有中转的握手和限制
 
 仅接受 HTTPS 上的 `GET /v2/ws` 和 `Upgrade: websocket`，不允许查询参数。两端均发送以下请求头。
 
@@ -82,4 +103,4 @@ npm test
 npm run build
 ```
 
-单元测试使用虚构令牌，模拟 Worker 和 Durable Object 的 WebSocket 接口，不访问云账户或部署服务。
+测试在回环地址运行 workerd，使用临时签名和模拟的 Access 公钥端点，不访问云账户。设置环境变量 `RA_MCP_TEST_HOST` 为本机 `ra-host` 可执行文件的绝对路径，再执行 `npm test`，可同时验证真实设备进程、系统指标、命令输出和分块文件传输。未设置时仅跳过该项。
