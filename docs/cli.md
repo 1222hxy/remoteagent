@@ -23,13 +23,13 @@ ractl device info build-box --json
 - 两种临时凭据都绑定目标机，10 分钟内有效，成功使用一次后失效。配对码连续输错 5 次后需在目标机重新生成。邀请由目标机本地操作员接受，请先确认邀请来自预期主控。
 - 别名长度为 1 到 63 个 ASCII 字符，以字母或数字开头，其余位置还允许 `.`、`_` 和 `-`。同一指纹只登记一次。网络地址变更时用 `route set`。
 - `ractl device list` 显示本机登记和未登记的局域网候选。`ractl device discover` 会等候一轮发现结果。仅找到候选不会触发配对或运行命令。
-- `ra-host peers` 列出已授权主控。`ra-host revoke <主控指纹>` 持久撤销授权并关闭该主控连接。在纯直连模式下，已启动任务可能继续运行。撤销当前协助对象会同时停止限时协助和管理中的任务。`ractl device remove <别名>` 只移除主控侧登记。
+- `ra-host peers` 列出已授权主控。`ra-host revoke <主控指纹>` 持久撤销授权并关闭该主控连接。在纯直连模式下，已启动任务可能继续运行。撤销当前中转主控会停止执行端和管理中的任务。`ractl device remove <别名>` 只移除主控侧登记。
 
 ## 选用直连和中转
 
 `device pair`、`device add` 和 `route set` 都接受 `--address`（直连）、`--relay`（双方共用的中转入口）或两者一起使用。配置中转需同时指定 `--token-env`。先在主控端的环境中提供令牌，再启动管理进程。如果进程已经在运行，执行 `ractl manager stop`，后续命令会重新启动它。
 
-目标机在前台用 `ra-host serve --controller <主控指纹>` 加指定的中转参数，现场确认本次协助。需要同时支持直连就加上 `--listen`。可用前述三种方式配对。配置示例和通道差异见[网络通道与配置](network.md)。
+首次使用中转可在目标机用 `ra-host serve --controller <主控指纹>` 加所选中转参数，然后按前述方式配对。之后使用原数据目录，授权持续到撤销，启动和重连无需交互。只有一个已配对主控时可以省略 `--controller`。需要同时支持直连就加上 `--listen`。详见[网络通道与配置](network.md)。
 
 ```text
 ractl route set build-box --via webapi --address 192.168.1.25:8942 --relay https://relay.example.com --token-env RA_BOX_API

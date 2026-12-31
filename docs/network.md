@@ -21,7 +21,7 @@
 
 - 只给 `--address` 就只使用直连。只给 `--relay` 就只使用中转。两者一起提供时优先直连，主控的中转配置还需要 `--token-env`。
 - 对 `lan`、`webapi` 和 `workers`，直连使用相同的目标机 TLS 接口，流量不经过中转或 Cloudflare。SSH 直连通过本机 OpenSSH 到目标机。
-- 目标机指定中转参数后，默认只发起出站连接，保留受当前账户保护的本机管理接口。若要同时接受直连，在本次 `serve` 命令中显式提供 `--listen`。目标端在确认后就会向中转登记等待，主控正常直连时，任务流量只走直连。
+- 目标机指定中转参数后，默认只发起出站连接，保留受当前账户保护的本机管理接口。若要同时接受直连，在本次 `serve` 命令中显式提供 `--listen`。目标端启动后就会向中转登记等待，主控正常直连时，任务流量只走直连。
 
 ## 先跑通双端主动中转
 
@@ -54,17 +54,23 @@ ractl device id
 
 通过可信渠道把打印出的完整主控指纹交给目标机操作者。在目标机独立核对指纹和中转域名。
 
-### 3. 目标机确认协助
+### 3. 首次配对
 
-两端都没有公网 IP、目标机也不开放直连端口时，在目标机的交互终端执行下面的命令。
+两端都没有公网 IP、目标机也不开放直连端口时，在目标机执行下面的命令。
 
 ```text
-ra-host serve --controller <主控指纹> --webapi https://relay.example.com:9845 --duration 1h
+ra-host serve --controller <主控指纹> --webapi https://relay.example.com:9845
 ```
 
-按提示输入核验过的主控指纹最后 8 位，保持当前窗口运行。第一次配对时，在目标机另开终端运行 `ra-host pair-code`，通过可信方式将完整配对码交给主控操作者。也可以使用[邀请或预授权](cli.md)。
+首次配对时，在目标机另一个终端运行 `ra-host pair-code`，通过可信方式将完整配对码交给主控操作者。也可以使用[邀请或预授权](cli.md)。`--controller` 只选择主控，访问仍需配对。配对授予目标端当前账户的完整 Shell 权限。
 
-本次协助限于指定的主控，即使其他主控以前配过对也无法加入。本地确认和设备配对都需要完成。配对后可以使用目标端当前账户的完整 Shell 权限。协助默认 1 小时，最长 8 小时。按回车、Ctrl+C、关闭终端、到期、运行 `ra-host stop` 或撤销所选主控都会结束本次协助和受管任务。配对记录保留到手动撤销。
+**以后重启**时沿用相同账户、数据目录和令牌。若只有一个已配对主控，启动命令可简化为
+
+```text
+ra-host serve --webapi https://relay.example.com:9845
+```
+
+执行端无需交互终端，无授权时长上限，可由服务器已有的进程管理器运行。存在多个已配对主控时，用 `--controller` 选择一个。`ra-host stop` 停止执行端并保留配对，`ra-host revoke <主控指纹>` 撤销配对并断开当前主控。重启执行端会结束它所管理的任务。
 
 ### 4. 主控机配对和执行
 
@@ -78,21 +84,21 @@ ractl task run build-box --json -- hostname
 
 ## 同时启用直连和中转
 
-如果两台设备有时能在同一内网互通，可以在启动上述协助时就指定目标机的私网地址。下面是一对完整的双路径配置，假设设备已登记。目标机运行第一行，主控机运行第二行。
+如果两台设备有时能在同一内网互通，可以在启动执行端时就指定目标机的私网地址。下面是一对完整的双路径配置，假设设备已登记。目标机运行第一行，主控机运行第二行。
 
 ```text
-ra-host serve --listen 192.168.1.25:8942 --controller <主控指纹> --webapi https://relay.example.com:9845
+ra-host serve --listen 192.168.1.25:8942 --webapi https://relay.example.com:9845
 ractl route set build-box --via webapi --address 192.168.1.25:8942 --relay https://relay.example.com:9845 --token-env RA_BOX_API
 ```
 
-同一条 `ra-host serve` 命令可以同时指定多个中转入口，所有通道共用一个任务管理器、同一位主控和同一个截止时间。中转合计最多占用 32 个等待或活动连接。`ra-host serve` 输出的 `relays` 表示本次配置的入口类型，实际连通情况用主控的 `route status` 核对。
+同一条 `ra-host serve` 命令可以同时指定多个中转入口，所有通道共用一个任务管理器和同一位已配对主控。中转合计最多占用 32 个等待或活动连接。`ra-host serve` 输出的 `relays` 表示本次配置的入口类型，实际连通情况用主控的 `route status` 核对。
 
 ### 内网
 
 `lan` 直连支持下文的局域网发现。两端不在同一内网时，可用相同的 Go 中转服务。目标机把中转端的 `RA_HOST_TOKEN` 对应值放在 `RA_LAN_HOST_TOKEN` 中。
 
 ```text
-ra-host serve --listen 192.168.1.25:8942 --controller <主控指纹> --lan-relay https://relay.example.com:9845
+ra-host serve --listen 192.168.1.25:8942 --lan-relay https://relay.example.com:9845
 ractl route set build-box --via lan --address 192.168.1.25:8942 --relay https://relay.example.com:9845 --token-env RA_BOX_API
 ```
 
@@ -103,7 +109,7 @@ ractl route set build-box --via lan --address 192.168.1.25:8942 --relay https://
 中转服务器在回环地址运行 `ra-relay serve`，只需 SSH 入口可达。下例分别在目标端、主控端执行。完全不能直连时可省略第一行的 `--listen` 和第二行的 `--address`。
 
 ```text
-ra-host serve --listen 127.0.0.1:8942 --controller <主控指纹> --ssh ssh://relay
+ra-host serve --listen 127.0.0.1:8942 --ssh ssh://relay
 ractl route set build-box --via ssh --address ssh://target --relay ssh://relay --token-env RA_BOX_SSH
 ```
 
@@ -114,7 +120,7 @@ ractl route set build-box --via ssh --address ssh://target --relay ssh://relay -
 按 [Worker 配置说明](../workers/README.md) 绑定 Durable Object 并配置 HTTPS 入口和两个独立的 Secret。目标机的 `RA_WORKERS_HOST_TOKEN` 对应 Worker 的 `HOST_TOKEN`，主控示例中的 `RA_BOX_WS` 对应 `ACCESS_TOKEN`。使用此入口无需自托管 `ra-relay`。
 
 ```text
-ra-host serve --listen 192.168.1.25:8942 --controller <主控指纹> --workers https://worker.example.com
+ra-host serve --listen 192.168.1.25:8942 --workers https://worker.example.com
 ractl route set build-box --via workers --address 192.168.1.25:8942 --relay https://worker.example.com --token-env RA_BOX_WS
 ```
 
@@ -151,7 +157,7 @@ ractl route remove build-box ssh
 
 `route set` 会整体替换同一通道的网络参数，保留设备身份。`route lock` 限定通道种类，仍可在该通道的直连和中转之间切换。要固定单一路径，在 `route set` 中只填该路径，再锁定通道。删除前先解除锁定，至少保留一个通道。
 
-正常运行时复用选中的连接。心跳重新检查直连是否恢复，通常每 30 秒检查一次，也可用 `device info` 立即检查。离线时逐步延长检查间隔，最长两分钟。后台仅检查连接和本主控是否有活动任务，不运行电脑管理工具。目标端等待 Workers 匹配期间每 25 秒检查连接，10 秒无响应时重连。目标端在协助期内对临时网络错误退避重连，入口明确拒绝令牌时停止重试该入口。
+正常运行时复用选中的连接。心跳重新检查直连是否恢复，通常每 30 秒检查一次，也可用 `device info` 立即检查。离线时逐步延长检查间隔，最长两分钟。后台仅检查连接和本主控是否有活动任务，不运行电脑管理工具。目标端等待 Workers 匹配期间每 25 秒检查连接，10 秒无响应时重连。目标端遇到临时网络错误时退避重连，入口明确拒绝令牌时停止重试该入口。
 
 ## 弱网时的行为
 

@@ -5,7 +5,7 @@
 | 所在位置 | 程序 | 用途 |
 | --- | --- | --- |
 | 主控机 | `ractl` | 配对、选路、执行命令、接入终端，支持文本、JSON 和 JSONL |
-| 目标机 | `ra-host` | 前台检查授权，运行任务与 Windows ConPTY 或 Linux PTY，提供八项按需工具 |
+| 目标机 | `ra-host` | 检查已保存的授权，运行任务与 Windows ConPTY 或 Linux PTY，提供八项按需工具 |
 | 可选的自托管网关 | `ra-relay` | 匹配两端主动建立的连接，支持 HTTPS 长轮询和受限 SSH 通道 |
 | 可选的 Cloudflare 入口 | [workers/](workers/README.md) | 用 TypeScript 和 Durable Objects 匹配两端的 WebSocket |
 
@@ -54,7 +54,7 @@ ractl route status build-box
 
 ## 直连优先，两端都没有公网 IP 也能用
 
-给同一通道配置 `--address` 和 `--relay`。主控先尝试直接连接目标机，失败后改用双方都能访问的中转。目标机在本地确认后主动连接中转并等待，只有中转需要公网入口。主控检测到直连恢复后自动切回。两条路径操作的是同一批任务和终端。
+给同一通道配置 `--address` 和 `--relay`。主控先尝试直接连接目标机，失败后改用双方都能访问的中转。目标机启动后主动连接中转并等待，只有中转需要公网入口。主控检测到直连恢复后自动切回。两条路径操作的是同一批任务和终端。
 
 ```text
 直连可用      主控机 ──────────────→ 目标机
@@ -63,7 +63,7 @@ ractl route status build-box
 
 内网、SSH、Web API 和 Cloudflare Workers 都支持这两种路径。只用中转时，目标机可完全不监听 TCP 端口。先看[四种通道的参数和两端配置示例](docs/network.md)，根据网络条件选一种即可。
 
-中转会话需要目标机操作者核对主控指纹并在前台确认，默认 1 小时，最长 8 小时。每次只允许指定主控通过配对后访问。在目标机按回车或 Ctrl+C 可立即结束本次协助。
+**服务器只需配对一次。** `ra-host serve` 不需要交互终端，授权持续到手动撤销。已有唯一配对主控时，保留原数据目录和中转令牌，重启时直接运行 `ra-host serve --webapi https://relay.example.com:9845`。如果已配对多个主控，用 `--controller <主控指纹>` 选择一个。
 
 ## 给 Codex 使用
 
@@ -86,7 +86,7 @@ ractl task status build-box <task_id> --json
 
 在主控机执行 `ractl manager stop` 只关闭本地连接管理进程。下一次调用会按需启动它。目标机上的任务继续运行。
 
-在目标机用 `ra-host peers` 查看授权，用 `ra-host revoke <主控指纹>` 切断该主控的后续访问。在只开启直连的执行端上，已启动的任务可能继续运行。撤销本次中转协助的主控时，会同时结束这次协助和管理中的任务。要结束整个执行端和它管理的任务，在目标机运行 `ra-host stop` 或在前台按 Ctrl+C。主控机的 `ractl device remove build-box` 只删除本地登记。
+在目标机用 `ra-host peers` 查看授权，用 `ra-host revoke <主控指纹>` 切断该主控的后续访问。在只开启直连的执行端上，已启动的任务可能继续运行。撤销当前中转主控时会同时停止执行端及受管任务。要结束整个执行端和它管理的任务，在目标机运行 `ra-host stop` 或在前台按 Ctrl+C。主控机的 `ractl device remove build-box` 只删除本地登记。
 
 ## 从源码构建
 
@@ -98,4 +98,4 @@ go test ./...
 go test -tags smoke -count=1 -run TestCLI ./tests/integration
 ```
 
-`go run ./scripts/release.go -out dist/0.2.0` 生成 Windows 和 Linux 的 AMD64 程序包、独立的 Workers 源码包及 `dist/0.2.0/SHA256SUMS`。只在开发或部署 Worker 时需要它的工具链，参见 [Workers 说明](workers/README.md)。
+`go run ./scripts/release.go -out dist/0.2.1` 生成 Windows 和 Linux 的 AMD64 程序包、独立的 Workers 源码包及 `dist/0.2.1/SHA256SUMS`。只在开发或部署 Worker 时需要它的工具链，参见 [Workers 说明](workers/README.md)。

@@ -1,6 +1,6 @@
 # RemoteAgent 双端 WebSocket 入口
 
-目标机和主控机都主动连接 `wss://<入口域名>/v2/ws`。目标机用户在本机同意限时协助后，目标端为指定的主控机打开等待连接。主控机加入后，两端在 WebSocket 内完成双向 TLS 身份验证。目标端检查设备配对状态、身份和授权期限。
+目标机和主控机都主动连接 `wss://<入口域名>/v2/ws`。目标端为选定的主控机打开等待连接。主控机加入后，两端在 WebSocket 内完成双向 TLS 身份验证。目标端核验设备身份和已保存的配对授权。
 
 Worker 只在两条已经打开的连接间传递二进制消息。它不连接外部源站，不执行命令，也不缓存离线消息。Cloudflare 会看到握手元数据、传输时间和消息长度。
 
@@ -21,15 +21,17 @@ Worker 只在两条已经打开的连接间传递二进制消息。它不连接�
 主控进程需要一个值等于 `ACCESS_TOKEN` 的环境变量，例如 `RA_BOX_WS`。目标端只设置与 `HOST_TOKEN` 对应的 `RA_WORKERS_HOST_TOKEN`。先在主控运行 `ractl device id`，在目标端通过可信方式核验打印出的完整指纹。下例需要替换示例域名和指纹。
 
 ```text
-ra-host serve --controller <主控指纹> --workers https://worker.example.com --duration 1h
+ra-host serve --controller <主控指纹> --workers https://worker.example.com
 ```
 
-目标端确认后，另开本地终端运行 `ra-host pair-code`。主控端运行以下命令，按提示粘贴配对码。
+首次配对时，在目标机另开终端运行 `ra-host pair-code`。主控端运行以下命令，按提示粘贴配对码。
 
 ```text
 ractl device pair build-box --via workers --relay https://worker.example.com --token-env RA_BOX_WS
 ractl device info build-box --json
 ```
+
+配对记录保留到手动撤销。已配对唯一主控时，目标端重启只需 `ra-host serve --workers https://worker.example.com`，无需交互确认。
 
 如需同时支持直连，在目标端启动参数中加入 `--listen 192.168.1.25:8942`，主控端在上述配对参数中加入 `--address 192.168.1.25:8942`。已登记设备用 `ractl route set build-box` 替代 `ractl device pair build-box`，保留同一组网络参数。主控优先使用直连，直连流量不经 Worker。
 
