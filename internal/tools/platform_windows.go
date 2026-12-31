@@ -32,6 +32,28 @@ func systemPath(name string) string {
 }
 func nvidiaSMI() string { return systemPath("nvidia-smi.exe") }
 
+const (
+	pingExe     = "ping.exe"
+	eventLogExe = "wevtutil.exe"
+	powerExe    = "shutdown.exe"
+)
+
+func wingetPath() (string, error) {
+	dir, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DONT_VERIFY)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "Microsoft", "WindowsApps", "winget.exe"), nil
+}
+
+func platformChecks(m map[string]*capability) {
+	winget, _ := wingetPath()
+	m["software"].check("winget.exe", winget)
+	m["network"].check(pingExe, systemPath(pingExe), "ping")
+	m["maintenance"].check(eventLogExe, systemPath(eventLogExe), "logs")
+	m["power"].check(powerExe, systemPath(powerExe))
+}
+
 // WMI calls are serialized inside the library. Bound in-flight work to one
 // query, even if a caller cancels while the provider is still returning data.
 var wmiSlot = make(chan struct{}, 1)
@@ -162,11 +184,10 @@ func killProcess(ctx context.Context, pid int, start int64) error {
 var packageID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 
 func software(ctx context.Context, action, id string) (any, error) {
-	dir, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	exe, err := wingetPath()
 	if err != nil {
 		return nil, err
 	}
-	exe := filepath.Join(dir, "Microsoft", "WindowsApps", "winget.exe")
 	if action == "list" {
 		return command(ctx, exe, "list", "--disable-interactivity")
 	}
@@ -177,7 +198,7 @@ func software(ctx context.Context, action, id string) (any, error) {
 }
 
 func ping(ctx context.Context, ip string) (any, error) {
-	return console(ctx, "ping.exe", "-n", "4", "-w", "2000", ip)
+	return console(ctx, pingExe, "-n", "4", "-w", "2000", ip)
 }
 
 func console(ctx context.Context, name string, args ...string) (string, error) {
@@ -198,7 +219,7 @@ func console(ctx context.Context, name string, args ...string) (string, error) {
 func maintenance(ctx context.Context, action string) (any, error) {
 	switch action {
 	case "logs":
-		return console(ctx, "wevtutil.exe", "qe", "System", "/rd:true", "/c:40", "/f:text", "/uni:false")
+		return console(ctx, eventLogExe, "qe", "System", "/rd:true", "/c:40", "/f:text", "/uni:false")
 	case "startup":
 		return query[struct{ Name, Location, User string }](ctx, "Win32_StartupCommand")
 	default:
@@ -208,5 +229,5 @@ func maintenance(ctx context.Context, action string) (any, error) {
 
 func power(ctx context.Context, action string) (any, error) {
 	switches := map[string]string{"shutdown": "/s /t 0", "reboot": "/r /t 0", "hibernate": "/h"}
-	return command(ctx, systemPath("shutdown.exe"), strings.Fields(switches[action])...)
+	return command(ctx, systemPath(powerExe), strings.Fields(switches[action])...)
 }

@@ -268,7 +268,18 @@ func (m *Manager) Handle(ctx context.Context, q control.Command) p.Response {
 	case "devices":
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		return p.OK(map[string]any{"devices": m.list(), "discovered": m.discovered, "discovering": m.scanning != nil, "discovery_error": m.discoveryError})
+		registered := m.list()
+		known := make(map[string]bool, len(registered))
+		for _, d := range registered {
+			known[d.Pin] = true
+		}
+		candidates := make([]discovery.Candidate, 0, len(m.discovered))
+		for _, candidate := range m.discovered {
+			if !known[candidate.Fingerprint] {
+				candidates = append(candidates, candidate)
+			}
+		}
+		return p.OK(map[string]any{"devices": registered, "discovered": candidates, "discovering": m.scanning != nil, "discovery_error": m.discoveryError})
 	case "discover":
 		select {
 		case <-m.scan(ctx):

@@ -48,6 +48,10 @@ func Run(ctx context.Context, r Request) (any, error) {
 	}
 	a, n := r.Action, len(r.Args)
 	switch r.Name {
+	case "capabilities":
+		if a == "" && n == 0 {
+			return capabilities(), nil
+		}
 	case "system":
 		if a == "" && n == 0 {
 			return system(ctx)

@@ -2,6 +2,16 @@
 
 用 `ractl tools <模块> <设备> [操作] [参数...] [--confirm]` 调用。所有路径、进程号和包名都属于目标机。工具使用 `ra-host` 当前账户的权限，不请求提权，不定期采集或上报数据。
 
+## 先查看可用操作
+
+用 `ractl tools capabilities <设备>` 查询八个模块。要获取已配对设备 `build-box` 的 JSON 结果，运行 `ractl tools capabilities build-box --json`。该命令不接受操作名或其他位置参数。
+
+每个模块的 `actions` 列出支持的操作名。`system` 和 `hardware` 的列表为空，调用时省略操作名。依赖外部程序的模块还会列出 `tools`，其中 `name` 是程序名，`used_by` 标明受影响的操作或字段。例如，缺少 `nvidia-smi` 只影响 `system` 的 `gpu` 字段。
+
+查询只检查目标机上预设的本地文件路径，不运行这些程序、不采集指标，也不发起网络诊断。`status` 为 `present` 表示找到文件，`missing` 表示未找到，`unknown` 表示无法核实。实际操作还取决于账户权限、系统服务、硬件和驱动。
+
+## 调用示例
+
 以下示例假设已配对的 Linux 设备别名为 `build-box`。最后一行只预览清理范围。
 
 ```text

@@ -15,9 +15,8 @@ import (
 	"golang.org/x/term"
 
 	p "remoteagent/internal/protocol"
+	"remoteagent/internal/version"
 )
-
-const Version = "0.1.0"
 
 type Settings struct {
 	Home, Config string
@@ -28,7 +27,7 @@ func (s *Settings) Flags(root *cobra.Command) {
 	root.SilenceErrors = true
 	root.SilenceUsage = true
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.Version = Version
+	root.Version = version.Current
 	flags := root.PersistentFlags()
 	flags.StringVar(&s.Home, "home", "", "独立私有数据目录，默认使用当前用户配置目录")
 	flags.StringVar(&s.Config, "config", "", "指定 JSON 配置文件")

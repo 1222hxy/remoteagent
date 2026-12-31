@@ -17,6 +17,26 @@ import (
 func systemDrive() string { return "/" }
 func nvidiaSMI() string   { return "/usr/bin/nvidia-smi" }
 
+const (
+	dpkgQuery  = "/usr/bin/dpkg-query"
+	aptCache   = "/usr/bin/apt-cache"
+	aptGet     = "/usr/bin/apt-get"
+	pingPath   = "/usr/bin/ping"
+	journalctl = "/usr/bin/journalctl"
+	systemctl  = "/usr/bin/systemctl"
+)
+
+func platformChecks(m map[string]*capability) {
+	m["software"].check("dpkg-query", dpkgQuery, "list")
+	for _, exe := range []string{aptCache, aptGet} {
+		m["software"].check(filepath.Base(exe), exe, "install", "uninstall", "update")
+	}
+	m["network"].check("ping", pingPath, "ping")
+	m["maintenance"].check("journalctl", journalctl, "logs")
+	m["maintenance"].check("systemctl", systemctl, "services", "startup")
+	m["power"].check("systemctl", systemctl)
+}
+
 func sysValue(path string) string {
 	b, _ := os.ReadFile(path)
 	return strings.TrimSpace(string(b))
@@ -123,11 +143,11 @@ var packageID = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]{0,126}[a-z0-9]$`)
 
 func software(ctx context.Context, action, id string) (any, error) {
 	if action == "list" {
-		return command(ctx, "/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev} ${binary:Package} ${Version}\\n")
+		return command(ctx, dpkgQuery, "-W", "-f=${db:Status-Abbrev} ${binary:Package} ${Version}\\n")
 	}
 	// Some apt versions fall back to regular expressions on a missing name.
 	// Check the exact package exists before requesting any change.
-	info, err := command(ctx, "/usr/bin/apt-cache", "show", "--no-all-versions", id)
+	info, err := command(ctx, aptCache, "show", "--no-all-versions", id)
 	if err != nil {
 		return nil, err
 	}
@@ -141,21 +161,21 @@ func software(ctx context.Context, action, id string) (any, error) {
 	case "update":
 		args = []string{"-y", "--no-remove", "--only-upgrade", "install", id}
 	}
-	return command(ctx, "/usr/bin/apt-get", args...)
+	return command(ctx, aptGet, args...)
 }
 
 func ping(ctx context.Context, ip string) (any, error) {
-	return command(ctx, "/usr/bin/ping", "-n", "-c", "4", "-W", "2", ip)
+	return command(ctx, pingPath, "-n", "-c", "4", "-W", "2", ip)
 }
 
 func maintenance(ctx context.Context, action string) (any, error) {
 	switch action {
 	case "logs":
-		return command(ctx, "/usr/bin/journalctl", "-n", "40", "--no-pager", "-q")
+		return command(ctx, journalctl, "-n", "40", "--no-pager", "-q")
 	case "startup":
-		return command(ctx, "/usr/bin/systemctl", "--no-pager", "list-unit-files", "--type=service", "--state=enabled")
+		return command(ctx, systemctl, "--no-pager", "list-unit-files", "--type=service", "--state=enabled")
 	default:
-		return command(ctx, "/usr/bin/systemctl", "--no-pager", "list-units", "--type=service", "--all")
+		return command(ctx, systemctl, "--no-pager", "list-units", "--type=service", "--all")
 	}
 }
 
@@ -163,5 +183,5 @@ func power(ctx context.Context, action string) (any, error) {
 	if action == "shutdown" {
 		action = "poweroff"
 	}
-	return command(ctx, "/usr/bin/systemctl", "--no-ask-password", action)
+	return command(ctx, systemctl, "--no-ask-password", action)
 }

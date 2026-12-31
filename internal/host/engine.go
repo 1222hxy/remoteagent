@@ -16,6 +16,7 @@ import (
 	p "remoteagent/internal/protocol"
 	"remoteagent/internal/session"
 	"remoteagent/internal/tools"
+	"remoteagent/internal/version"
 )
 
 type receipt struct {
@@ -87,7 +88,7 @@ func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response 
 		name, _ := os.Hostname()
 		return p.OK(map[string]any{
 			"id": h.Key.ID, "hostname": name, "os": runtime.GOOS, "arch": runtime.GOARCH,
-			"active_task": h.jobs.HasActiveTask(peer),
+			"active_task": h.jobs.HasActiveTask(peer), "host_version": version.Current,
 		})
 	}
 	if !q.Mutating() && q.Op != "lookup" {

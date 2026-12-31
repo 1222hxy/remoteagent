@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"remoteagent/internal/relay"
+	"remoteagent/internal/version"
 )
 
 const help = `ra-relay 将 POST /v1/link 转发到管理员指定的固定上游。
@@ -44,6 +45,10 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
+		fmt.Println("ra-relay version", version.Current)
+		return nil
+	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Print(help)
 		return nil

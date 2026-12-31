@@ -54,7 +54,20 @@ func (c *clientCLI) simple(use, desc, action string, n int) *cobra.Command {
 }
 func (c *clientCLI) devices() *cobra.Command {
 	cmd := &cobra.Command{Use: "device", Short: "发现设备、核验身份和配对"}
-	cmd.AddCommand(c.simple("id", "显示本主控机公钥指纹", "id", 0), c.simple("list", "显示已登记设备和发现的候选设备", "devices", 0), c.simple("show <name>", "查看指定设备的身份和通道", "show", 1), c.simple("discover", "只浏览局域网中主动公布的 RemoteAgent 服务", "discover", 0), c.simple("invite <host-id>", "为指定目标机产生十分钟内有效的一次性邀请", "invite", 1), c.simple("remove <name>", "删除本地登记，另需在目标端撤销授权", "remove", 1))
+	cmd.AddCommand(
+		c.simple("id", "显示本主控机公钥指纹", "id", 0),
+		c.simple("list", "显示已登记设备和发现的候选设备", "devices", 0),
+		c.simple("show <name>", "查看本地登记的身份和通道", "show", 1),
+		c.simple("discover", "只浏览局域网中主动公布的 RemoteAgent 服务", "discover", 0),
+		c.simple("invite <host-id>", "为指定目标机产生十分钟内有效的一次性邀请", "invite", 1),
+		c.simple("remove <name>", "删除本地登记，另需在目标端撤销授权", "remove", 1),
+		&cobra.Command{
+			Use: "info <name>", Short: "连接并核对目标机身份、系统和架构", Args: cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return c.Print(c.remote(cmd.Context(), args[0], p.Request{Op: "probe"}))
+			},
+		},
+	)
 	for _, action := range []string{"pair", "add"} {
 		var r config.Route
 		var fp string
@@ -92,7 +105,12 @@ func routeFlags(cmd *cobra.Command, r *config.Route) {
 }
 func (c *clientCLI) routes() *cobra.Command {
 	cmd := &cobra.Command{Use: "route", Short: "配置和测试设备的连接通道"}
-	cmd.AddCommand(c.simple("status <name>", "验证当前策略允许的通道并显示延迟", "route-status", 1), c.simple("lock <name> <kind>", "仅连接指定通道", "route-lock", 2), c.simple("auto <name>", "恢复自动选路", "route-auto", 1), c.simple("remove <name> <kind>", "删除备用通道", "route-remove", 2))
+	cmd.AddCommand(
+		c.simple("status <name>", "验证当前策略允许的通道并显示延迟", "route-status", 1),
+		c.simple("lock <name> <kind>", "仅连接指定通道", "route-lock", 2),
+		c.simple("auto <name>", "恢复自动选路", "route-auto", 1),
+		c.simple("remove <name> <kind>", "删除备用通道", "route-remove", 2),
+	)
 	var r config.Route
 	set := &cobra.Command{Use: "set <name>", Args: cobra.ExactArgs(1), Short: "增配或替换一条连接通道，不改变设备身份", RunE: func(cmd *cobra.Command, args []string) error {
 		if e := r.Validate(); e != nil {
@@ -122,7 +140,8 @@ func (c *clientCLI) requests() *cobra.Command {
 }
 func (c *clientCLI) tools() *cobra.Command {
 	var confirm bool
-	cmd := &cobra.Command{Use: "tools <module> <name> [action] [args...]", Short: "按需调用目标设备的管理工具", Long: "模块：system、hardware、disk、process、software、network、maintenance、power。改变设备状态前请先查看预览。", Example: `  ractl tools system build-box --json
+	cmd := &cobra.Command{Use: "tools <module> <name> [action] [args...]", Short: "按需调用目标设备的管理工具", Long: "使用 capabilities 查询可用操作。支持 system、hardware、disk、process、software、network、maintenance、power。改变设备状态前请先查看预览。", Example: `  ractl tools capabilities build-box --json
+  ractl tools system build-box --json
   ractl tools disk build-box usage
   ractl tools process build-box list`, Args: cobra.MinimumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		q := p.Request{Op: "tools", Name: args[0], Confirm: confirm}
