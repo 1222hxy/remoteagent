@@ -1,6 +1,6 @@
 # RemoteAgent 双端 WebSocket 入口
 
-目标机和主控机都主动连接 `wss://<入口域名>/v2/ws`。目标机用户在本机同意限时协助后，目标端为指定的已配对主控机打开等待连接。主控机加入后，两端在 WebSocket 内完成双向 TLS 身份验证。目标端负责检查设备身份和授权期限。
+目标机和主控机都主动连接 `wss://<入口域名>/v2/ws`。目标机用户在本机同意限时协助后，目标端为指定的主控机打开等待连接。主控机加入后，两端在 WebSocket 内完成双向 TLS 身份验证。目标端检查设备配对状态、身份和授权期限。
 
 Worker 只在两条已经打开的连接间传递二进制消息。它不连接外部源站，不执行命令，也不缓存离线消息。Cloudflare 会看到握手元数据、传输时间和消息长度。
 
@@ -12,9 +12,26 @@ Worker 只在两条已经打开的连接间传递二进制消息。它不连接�
 | `ACCESS_TOKEN` | Worker Secret，仅主控端和 Worker 持有。 |
 | `PAIRS` | `wrangler.jsonc` 中已绑定的 Durable Object 类 `AssistancePair`，按设备对隔离。 |
 
-两个令牌必须不同，各自独立随机生成，至少 32 个字符。建议分别使用 32 字节随机数的十六进制编码。Secret 中只保存令牌本身，省略 `Bearer ` 前缀。不要把令牌写入 URL、版本库、Wrangler 配置或日志。诊断时对整个 Authorization 头脱敏。
+两个令牌必须不同，各自独立随机生成，长度为 32 到 4096 个字符。建议分别使用 32 字节随机数的十六进制编码。Secret 中只保存令牌本身，省略 `Bearer ` 前缀。不要把令牌写入 URL、版本库、Wrangler 配置或日志。诊断时对整个 Authorization 头脱敏。
 
 配置文件已声明 [Durable Object 迁移](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)，默认关闭 workers.dev、预览地址和可观测性，未配置公开路由。使用时需为入口配置可信的 HTTPS 域名和两个 Secret。两端连接同一个 Worker。
+
+## 两端使用
+
+主控进程需要一个值等于 `ACCESS_TOKEN` 的环境变量，例如 `RA_BOX_WS`。目标端只设置与 `HOST_TOKEN` 对应的 `RA_WORKERS_HOST_TOKEN`。先在主控运行 `ractl device id`，在目标端通过可信方式核验打印出的完整指纹。下例需要替换示例域名和指纹。
+
+```text
+ra-host serve --controller <主控指纹> --workers https://worker.example.com --duration 1h
+```
+
+目标端确认后，另开本地终端运行 `ra-host pair-code`。主控端运行以下命令，按提示粘贴配对码。
+
+```text
+ractl device pair build-box --via workers --relay https://worker.example.com --token-env RA_BOX_WS
+ractl device info build-box --json
+```
+
+如需同时支持直连，在目标端启动参数中加入 `--listen 192.168.1.25:8942`，主控端在上述配对参数中加入 `--address 192.168.1.25:8942`。已登记设备用 `ractl route set build-box` 替代 `ractl device pair build-box`，保留同一组网络参数。主控优先使用直连，直连流量不经 Worker。
 
 ## 握手和限制
 

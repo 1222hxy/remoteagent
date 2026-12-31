@@ -1,17 +1,124 @@
-# 网络通道与配置
+# 直连优先与双端主动中转
 
-`ractl` 将多条线路绑定到同一个目标机公钥指纹。每次建立新连接时，主控校验目标机指纹，执行端核验主控身份和本机授权。直连和中转传递相同的应用层 TLS 1.3 连接。中转可以看到连接时间、流量和自身入口凭据，命令和终端输出在两端解码。
+两台设备能互相访问时，主控直接连接目标机。如果两台都在 NAT 后面，只需要中转服务器有一个双方可达的入口。两端分别从自己的网络主动发起连接，中转服务器无需访问目标机地址。
 
-## 先判断两端如何互通
+```text
+                 直连可用
+主控机 ractl ──────────────────→ 目标机 ra-host
 
-| 通道名 | 主控连接到哪里 | 需要准备的条件 |
-| --- | --- | --- |
-| `lan` | 目标机的 `IP:端口` | 两端在互通的内网或受管私网。默认地址只允许同机使用。 |
-| `ssh` | 主控本机已授权的 SSH 转发端点 | 使用已有 SSH 基础设施核验 SSH 主机身份，管理员负责建立和维护转发。地址必须是回环 IP 加端口。 |
-| `workers` | 受信任的 HTTPS 域名，客户端使用 WebSocket | 独立部署 TypeScript Worker，提供能访问指定目标机桥接端口的固定 HTTPS 源站。 |
-| `webapi` | 自托管的 `ra-relay` 入口 | 允许 HTTPS POST 和长轮询。上游是固定的目标机桥接接口。无需浏览器或 WebSocket。 |
+                 直连不可用
+主控机 ractl ──→ 同一个中转入口 ←── 目标机 ra-host
+```
 
-**两台设备都在 NAT 后面**时，先确认是否有双方可用的受管私网或管理员提供的转发入口。`ra-host` 由用户前台启动，不会自行向公网中转机建立反向链路。仅有一台公网服务器或一个空的 Worker，仍需要把固定上游接到目标机。若没有这段网络，工具会报告不可达。每个中转入口绑定一个固定目标，不能通过客户端参数选择任意上游。
+两条路径使用相同的设备身份、配对授权和端到端双向 TLS 1.3。命令、任务、回执和输出留在目标机。中转可见设备对索引、连接时间、流量大小及各自的入口凭据。它只配对在线连接，不执行命令，也不保存离线请求。
+
+| `--via` | 主控直连 `--address` | 主控中转 `--relay` | 目标机中转参数 | 目标端环境变量 |
+| --- | --- | --- | --- | --- |
+| `lan` | 目标机 `host:port` | `https://relay.example.com` | `--lan-relay` | `RA_LAN_HOST_TOKEN` |
+| `ssh` | `ssh://target` | `ssh://relay` | `--ssh` | `RA_SSH_HOST_TOKEN` |
+| `webapi` | 目标机 `host:port` | `https://relay.example.com` | `--webapi` | `RA_HOST_TOKEN` |
+| `workers` | 目标机 `host:port` | `https://worker.example.com` | `--workers` | `RA_WORKERS_HOST_TOKEN` |
+
+- 只给 `--address` 就只使用直连。只给 `--relay` 就只使用中转。两者一起提供时优先直连，主控的中转配置还需要 `--token-env`。
+- 对 `lan`、`webapi` 和 `workers`，直连使用相同的目标机 TLS 接口，流量不经过中转或 Cloudflare。SSH 直连通过本机 OpenSSH 到目标机。
+- 目标机指定中转参数后，默认只发起出站连接，保留受当前账户保护的本机管理接口。若要同时接受直连，在本次 `serve` 命令中显式提供 `--listen`。目标端在确认后就会向中转登记等待，主控正常直连时，任务流量只走直连。
+
+## 先跑通双端主动中转
+
+下面用自托管 Web API 举例。示例中的域名、证书路径、指纹和私网 IP 都需要替换。程序名假设已在 PATH 中。
+
+### 1. 准备中转和两份凭据
+
+生成两个不同的随机 Bearer 令牌，每个 32 到 4096 个字符，建议各用 32 字节随机数的十六进制编码。只传令牌原值。通过可信方式分发到各自的进程环境，避免放进命令行、URL、日志或 Git。
+
+| 秘密 | 中转进程 | 目标端 | 主控端 |
+| --- | --- | --- | --- |
+| 目标端令牌 | `RA_HOST_TOKEN` | `RA_HOST_TOKEN` | 无需提供 |
+| 主控端令牌 | `RA_RELAY_TOKEN` | 无需提供 | `RA_BOX_API`，可换成其他以 `RA_` 开头的变量名 |
+
+在中转服务器上运行 `ra-relay`，使用两端信任、域名匹配的 HTTPS 证书。仅回环 IP 允许省略证书。示例用 9845 端口。
+
+```text
+ra-relay serve --listen 0.0.0.0:9845 --cert /path/to/fullchain.pem --key /path/to/private.pem
+```
+
+通过已有 HTTPS 入口提供服务时，可以让 `ra-relay serve` 仅监听默认的 `127.0.0.1:9845`。入口需保留 `Authorization`、`X-RA-*` 头和请求体，允许 `POST /v2/link` 长轮询，建议请求超时至少 30 秒。所有属于一次通信的请求都要到达同一中转进程。中转在内存中最多保存 64 个等待和 64 组活动连接，每次传输最多 64 KiB，失联的一侧 45 秒后释放。
+
+### 2. 主控机取得自己的指纹
+
+先把主控端令牌提供给管理进程。若管理进程已运行，先执行 `ractl manager stop`，下次调用将从当前环境重新启动。登记文件只记录令牌变量名。SSH 配置或令牌变动后也按此操作。
+
+```text
+ractl device id
+```
+
+通过可信渠道把打印出的完整主控指纹交给目标机操作者。在目标机独立核对指纹和中转域名。
+
+### 3. 目标机确认协助
+
+两端都没有公网 IP、目标机也不开放直连端口时，在目标机的交互终端执行下面的命令。
+
+```text
+ra-host serve --controller <主控指纹> --webapi https://relay.example.com:9845 --duration 1h
+```
+
+按提示输入核验过的主控指纹最后 8 位，保持当前窗口运行。第一次配对时，在目标机另开终端运行 `ra-host pair-code`，通过可信方式将完整配对码交给主控操作者。也可以使用[邀请或预授权](cli.md)。
+
+本次协助限于指定的主控，即使其他主控以前配过对也无法加入。本地确认和设备配对都需要完成。配对后可以使用目标端当前账户的完整 Shell 权限。协助默认 1 小时，最长 8 小时。按回车、Ctrl+C、关闭终端、到期、运行 `ra-host stop` 或撤销所选主控都会结束本次协助和受管任务。配对记录保留到手动撤销。
+
+### 4. 主控机配对和执行
+
+```text
+ractl device pair build-box --via webapi --relay https://relay.example.com:9845 --token-env RA_BOX_API
+ractl route status build-box --json
+ractl task run build-box --json -- hostname
+```
+
+配对码从标准输入读取。成功的任务响应里可以看到 `"route":"webapi"` 和 `"mode":"relay"`。如果已经登记了 `build-box`，用 `ractl route set build-box` 代替第一条命令的 `ractl device pair build-box`，沿用后面的参数，无需重复配对。
+
+## 同时启用直连和中转
+
+如果两台设备有时能在同一内网互通，可以在启动上述协助时就指定目标机的私网地址。下面是一对完整的双路径配置，假设设备已登记。目标机运行第一行，主控机运行第二行。
+
+```text
+ra-host serve --listen 192.168.1.25:8942 --controller <主控指纹> --webapi https://relay.example.com:9845
+ractl route set build-box --via webapi --address 192.168.1.25:8942 --relay https://relay.example.com:9845 --token-env RA_BOX_API
+```
+
+同一条 `ra-host serve` 命令可以同时指定多个中转入口，所有通道共用一个任务管理器、同一位主控和同一个截止时间。中转合计最多占用 32 个等待或活动连接。`ra-host serve` 输出的 `relays` 表示本次配置的入口类型，实际连通情况用主控的 `route status` 核对。
+
+### 内网
+
+`lan` 直连支持下文的局域网发现。两端不在同一内网时，可用相同的 Go 中转服务。目标机把中转端的 `RA_HOST_TOKEN` 对应值放在 `RA_LAN_HOST_TOKEN` 中。
+
+```text
+ra-host serve --listen 192.168.1.25:8942 --controller <主控指纹> --lan-relay https://relay.example.com:9845
+ractl route set build-box --via lan --address 192.168.1.25:8942 --relay https://relay.example.com:9845 --token-env RA_BOX_API
+```
+
+### SSH
+
+两端使用各自已授权的 OpenSSH 配置和已核验的主机密钥。别名 `target` 指向目标机，`relay` 指向同一台中转服务器。默认使用本机 SSH 配置，可在相应进程环境中用 `RA_SSH_CONFIG` 指定可信配置文件的绝对路径。认证必须能在批处理模式完成。SSH 中转另需上文的两份中转令牌，目标端使用 `RA_SSH_HOST_TOKEN`，主控端这里使用 `RA_BOX_SSH`。
+
+中转服务器在回环地址运行 `ra-relay serve`，只需 SSH 入口可达。下例分别在目标端、主控端执行。完全不能直连时可省略第一行的 `--listen` 和第二行的 `--address`。
+
+```text
+ra-host serve --listen 127.0.0.1:8942 --controller <主控指纹> --ssh ssh://relay
+ractl route set build-box --via ssh --address ssh://target --relay ssh://relay --token-env RA_BOX_SSH
+```
+
+程序通过 [OpenSSH 的标准输入输出转发](https://man.openbsd.org/ssh.1) 连接两个固定的回环服务。直连时由主控连到目标机的 `127.0.0.1:8942`。中转时双方分别登录中转机并连接该机的 `127.0.0.1:9845`。管理员只需允许对应的转发目的地。程序启用[严格主机密钥检查](https://man.openbsd.org/ssh_config.5)，不请求远端 Shell，不开启反向监听。
+
+### Cloudflare Workers
+
+按 [Worker 配置说明](../workers/README.md) 绑定 Durable Object 并配置 HTTPS 入口和两个独立的 Secret。目标机的 `RA_WORKERS_HOST_TOKEN` 对应 Worker 的 `HOST_TOKEN`，主控示例中的 `RA_BOX_WS` 对应 `ACCESS_TOKEN`。使用此入口无需自托管 `ra-relay`。
+
+```text
+ra-host serve --listen 192.168.1.25:8942 --controller <主控指纹> --workers https://worker.example.com
+ractl route set build-box --via workers --address 192.168.1.25:8942 --relay https://worker.example.com --token-env RA_BOX_WS
+```
+
+两端都填同一个 HTTPS 根地址，程序自动使用 `wss` 和 `/v2/ws`。Worker 只匹配当前在线的 WebSocket，并在每个设备对内隔离各条连接。
 
 ## 直连与发现
 
@@ -33,74 +140,22 @@ ractl device info build-box --json
 
 ## 选路、切换与锁定
 
-默认优先级为 `lan → ssh → workers → webapi`。只对已登记的线路并行验证设备身份和授权，默认每轮最多等 3 秒。高优先级线路已确认时可提前结束。`route status` 会验证当前策略允许的全部线路，并返回可达性、延迟、失败原因和活动线路。网关在线无法替代目标机验证。
+管理进程启动时探测已登记设备。普通调用先尝试所有允许的直连路径，直连都不可用时再探测中转。每组内并行验证，默认按 `lan → ssh → workers → webapi` 选择，默认每组最多等 3 秒。慢速链路可调大 `routing.probe_timeout`。手动执行 `route status` 时会同时检查所有允许的路径，显示通道、模式、可达性、延迟、失败原因和当前选择。
 
 ```text
-ractl route set build-box --via ssh --address 127.0.0.1:10842
 ractl route status build-box --json
 ractl route lock build-box ssh
 ractl route auto build-box
 ractl route remove build-box ssh
 ```
 
-`route set` 只替换同种线路，保留原设备身份。`lock` 期间只使用指定线路，断线不自动换线。删除前先解除对该线路的锁定，至少保留一条可用配置。地址变化后可再次 `route set`，不用重新授权。
+`route set` 会整体替换同一通道的网络参数，保留设备身份。`route lock` 限定通道种类，仍可在该通道的直连和中转之间切换。要固定单一路径，在 `route set` 中只填该路径，再锁定通道。删除前先解除锁定，至少保留一个通道。
 
-自动模式优先复用已选连接，故障时尝试其他验证成功的线路。后台只检查连通性及当前主控是否仍有运行任务。离线时逐步延长探测间隔，最长两分钟。用户手动请求可立即触发重新选路。
-
-## 可选的中转入口
-
-入口与上游分别使用独立、随机的 Bearer 令牌。每个令牌至少 32 个字符，建议使用 32 字节随机数的十六进制表示。只设置原值。用现有的私密配置方式向进程提供环境变量，避免出现在命令行、提交、日志和截图里。中转令牌和目标机配对授权都要有效。
-
-| 进程 | 需要的配置 |
-| --- | --- |
-| 目标端 `ra-host` | 仅开启桥接时需要 `RA_ORIGIN_TOKEN`。它用于校验上游访问，启动桥接后从子进程环境移除。 |
-| `ra-relay` | `RA_RELAY_TOKEN` 用于主控访问，`RA_ORIGIN_TOKEN` 对应目标端的上游令牌。两者必须不同。 |
-| Worker | `ACCESS_TOKEN` 用于主控访问，`ORIGIN_TOKEN` 对应上游令牌，`ORIGIN_URL` 固定为管理员指定的 HTTPS 源站。 |
-| 主控管理进程 | 每条中转线路用 `--token-env` 指定其入口令牌的变量名，例如 `RA_BOX_API` 和 `RA_BOX_WS`。只保存变量名。 |
-
-主控进程从启动环境获取令牌。若已运行，先用 `ractl manager stop` 停止它，在提供了新变量的终端中执行下一次 `ractl` 命令。主控无需持有上游令牌。
-
-### 自托管 Web API
-
-下面是同机验证的三段命令。先在每个进程的环境中分别提供上表的令牌。主控侧 `RA_BOX_API` 与中转侧 `RA_RELAY_TOKEN` 的值相同。`ra-host` 和 `ra-relay` 各留一个前台窗口。
-
-```text
-ra-host serve --listen 127.0.0.1:8942 --bridge-listen 127.0.0.1:8943
-```
-
-```text
-ra-relay serve --listen 127.0.0.1:9845 --origin http://127.0.0.1:8943
-```
-
-```text
-ractl route set build-box --via webapi --address http://127.0.0.1:9845 --token-env RA_BOX_API
-ractl route lock build-box webapi
-ractl device info build-box --json
-ractl route auto build-box
-```
-
-上例假设 `build-box` 已配对。初次只能经中转访问时，使用 `ractl device pair build-box --via webapi --address <入口> --token-env RA_BOX_API`。配对码照常从标准输入提供。
-
-- `--bridge-listen` 只允许回环 IP。它是中转上游，使用独立端口，与 `--listen` 的直连协议不同。
-- `ra-relay` 仅允许回环测试省略入口证书，其他监听地址需同时指定 `--cert` 和 `--key`。跨机上游使用受信任的固定 HTTPS 源站。不要在源站 URL 中携带路径、用户名、查询或片段。
-- 入口只转发 `POST /v1/link`，不跟随重定向。上游每轮读取最多等 15 秒。代理需允许长轮询。连接中断时关闭受影响的数据流，若关闭通知丢失，空闲链路租约为 45 秒。
-
-### Cloudflare Workers
-
-按 [Worker 配置说明](../workers/README.md) 设置受管入口和固定 HTTPS 源站。目标端使用与 Web API 相同的回环桥接接口。主控使用 HTTPS 入口地址，协议适配器会自动连接 `wss` 和 `/v1/ws`。下面的域名为占位符。
-
-```text
-ractl route set build-box --via workers --address https://worker.example.com --token-env RA_BOX_WS
-ractl route lock build-box workers
-ractl device info build-box --json
-ractl route auto build-box
-```
-
-Worker 和 Web API 共用目标侧桥接接口时，总共最多接入 32 条活动连接。中转不保管会话或任务结果。
+正常运行时复用选中的连接。心跳重新检查直连是否恢复，通常每 30 秒检查一次，也可用 `device info` 立即检查。离线时逐步延长检查间隔，最长两分钟。后台仅检查连接和本主控是否有活动任务，不运行电脑管理工具。目标端等待 Workers 匹配期间每 25 秒检查连接，10 秒无响应时重连。目标端在协助期内对临时网络错误退避重连，入口明确拒绝令牌时停止重试该入口。
 
 ## 弱网时的行为
 
-- 启动任务或发送输入前，主控记录 `request_id`。写操作丢失回执时查原回执，无法确认就返回 `result_unknown`。不会离线排队执行新命令。
+- 启动任务或发送输入前，主控记录 `request_id`。若尚未建立连接，可在备用路径首次提交。写操作可能已经送达时只查原回执，无法确认就返回 `result_unknown`。不会离线排队执行新命令。
 - `task run`、持续跟随和 `attach` 收到不可达错误时，对只读请求按原编号和字节偏移退避重试，每轮连续失败最多约 30 秒。授权拒绝不重试。若已失去输入回执，先查询原编号与目标端状态。
 - `attach` 检测到断线会提示暂停输入，暂停期间按键会丢弃。恢复后先补齐输出，再核对最后确认的输入序号。如序号改变，需重新检查会话。
 - 目标端默认每个任务保留最近 4 MiB 原始输出，超过后覆盖最早部分。收到 `gap=true` 时，`first_offset` 是目标端当前最早可读位置。详见 [CLI 恢复步骤](cli.md)。
