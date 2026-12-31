@@ -2,6 +2,7 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -21,10 +22,11 @@ type Options struct {
 
 // Process methods may be called concurrently. Always call Wait to free resources.
 type Process struct {
-	child  *os.Process
-	input  io.WriteCloser
-	resize func(cols, rows int) error
-	wait   func() (int, error)
+	child   *os.Process
+	input   io.WriteCloser
+	writeMu sync.Mutex
+	resize  func(cols, rows int) error
+	wait    func() (int, error)
 }
 
 // Bound the time spent draining descriptors inherited by a long-lived child.
@@ -81,7 +83,41 @@ func checkSize(cols, rows int) error {
 	return nil
 }
 
-func (p *Process) Write(data []byte) (int, error) { return p.input.Write(data) }
+func (p *Process) Write(data []byte) (int, error) {
+	return p.WriteContext(context.Background(), data)
+}
+
+// WriteContext cancels a blocked write without closing the terminal. Serialize
+// writes so the OS cancellation cannot inadvertently affect the next input.
+func (p *Process) WriteContext(ctx context.Context, data []byte) (int, error) {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if ctx.Done() == nil {
+		return p.input.Write(data)
+	}
+	file, ok := p.input.(*os.File)
+	if !ok {
+		return 0, errors.ErrUnsupported
+	}
+	done, stopped := make(chan struct{}), make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		cancelWrite(file, done)
+	})
+	n, err := file.Write(data)
+	close(done)
+	if !stop() {
+		<-stopped
+		_ = file.SetWriteDeadline(time.Time{})
+	}
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return n, err
+}
 
 // CloseInput sends EOF on a pipe. A terminal has no independent input half.
 func (p *Process) CloseInput() error {
@@ -94,10 +130,17 @@ func (p *Process) CloseInput() error {
 // Interrupt sends the Ctrl+C key on a PTY, or a process signal on a pipe.
 // The program may handle or ignore the interrupt.
 func (p *Process) Interrupt() error {
+	return p.InterruptContext(context.Background())
+}
+
+func (p *Process) InterruptContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if p.resize == nil {
 		return interruptPipe(p.child)
 	}
-	_, err := p.Write([]byte{3})
+	_, err := p.WriteContext(ctx, []byte{3})
 	return err
 }
 
@@ -114,7 +157,7 @@ func (p *Process) Resize(cols, rows int) error {
 func (p *Process) Kill() error { return killProcess(p.child) }
 
 // Wait returns a normal exit code (including nonzero), or -1 when no exit
-// status is available. It waits for output delivery before returning.
+// status is available. A timed-out output drain returns exec.ErrWaitDelay.
 func (p *Process) Wait() (exitCode int, err error) { return p.wait() }
 
 func waitCommand(cmd *exec.Cmd) (int, error) {
@@ -143,8 +186,8 @@ func pumpOutput(out *os.File, dst io.Writer) func() error {
 		case err := <-done:
 			return err
 		case <-time.After(drainTimeout):
-			out.Close()
-			<-done
+			// Closing the descriptor releases blocked reads. Do not wait
+			// forever on a downstream writer that stopped consuming output.
 			return exec.ErrWaitDelay
 		}
 	}

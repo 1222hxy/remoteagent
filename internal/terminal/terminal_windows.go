@@ -9,12 +9,34 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 func DefaultShell() []string { return []string{"cmd.exe", "/D", "/Q"} }
+
+// Anonymous Windows pipes use synchronous I/O and do not support write
+// deadlines. Cancel only this writer, retaining the handle for later input.
+func cancelWrite(f *os.File, done <-chan struct{}) {
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return
+	}
+	for {
+		err := raw.Control(func(fd uintptr) { _ = windows.CancelIoEx(windows.Handle(fd), nil) })
+		if err != nil {
+			return
+		}
+		// Cancellation can race the OS submission of the write.
+		select {
+		case <-done:
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
 
 func configurePipes(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
@@ -86,9 +108,12 @@ func startPTY(cmd *exec.Cmd, stdout io.Writer, cols, rows int) (*Process, error)
 			handle := console
 			console = 0
 			mu.Unlock()
-			// ClosePseudoConsole may wait for the final frame to be read.
-			windows.ClosePseudoConsole(handle)
 			writer.Close()
+			// ClosePseudoConsole may wait for the final frame to be read.
+			// Break its pipe if delivery stalls during shutdown.
+			stop := time.AfterFunc(drainTimeout, func() { reader.Close() })
+			windows.ClosePseudoConsole(handle)
+			stop.Stop()
 			return state.ExitCode(), errors.Join(err, drain())
 		}),
 	}, nil

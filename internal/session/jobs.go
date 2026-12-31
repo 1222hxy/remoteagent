@@ -34,6 +34,13 @@ func New(l Limits) *Manager {
 	return &Manager{jobs: make(map[string]*job), limits: l}
 }
 
+// Has reports whether a job is still running or retained for result lookup.
+func (m *Manager) Has(id string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.jobs[id] != nil
+}
+
 type job struct {
 	owner                string
 	mu                   sync.Mutex
@@ -79,7 +86,11 @@ func (j *job) response() p.Response {
 	s := j.snapshot()
 	return p.Response{Version: 1, Status: &s}
 }
-func (j *job) finish(state string, code int, err error) {
+func (j *job) finish(state string, code int, err error) p.Response {
+	// Wait has closed the process descriptors. Publish the last input
+	// acknowledgement before publishing the final status.
+	j.stdin.Lock()
+	defer j.stdin.Unlock()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.stopping != "" {
@@ -95,6 +106,7 @@ func (j *job) finish(state string, code int, err error) {
 	j.finished = time.Now()
 	j.notify()
 	close(j.done)
+	return j.response()
 }
 func (j *job) stop(why string) error {
 	j.mu.Lock()
@@ -102,17 +114,17 @@ func (j *job) stop(why string) error {
 	if j.st.Done() || j.stopping != "" {
 		return nil
 	}
-	if j.proc == nil {
-		return errors.New("任务仍在启动")
+	if j.proc != nil {
+		if err := j.proc.Kill(); err != nil {
+			return err
+		}
 	}
-	if err := j.proc.Kill(); err != nil {
-		return err
-	}
+	// A shutdown racing Start will be honored as soon as the handle exists.
 	j.stopping = why
 	return nil
 }
 
-func (m *Manager) start(owner string, q p.Request) p.Response {
+func (m *Manager) start(ctx context.Context, owner string, q p.Request) p.Response {
 	persistent := q.Op == "open"
 	if len(q.Args) == 0 {
 		if !persistent {
@@ -137,20 +149,25 @@ func (m *Manager) start(owner string, q p.Request) p.Response {
 		m.mu.Unlock()
 		return p.Fail(p.Busy, "目标机达到任务上限或正在关闭")
 	}
+	if ctx.Err() != nil {
+		m.mu.Unlock()
+		return p.Fail(p.Denied, "启动前请求已取消")
+	}
 	m.jobs[id] = j
-	// Do not hold job.mu during Start: the OS can already be producing output.
+	m.mu.Unlock()
+	// Reserve a slot first. Do not block unrelated jobs or output on an OS launch.
 	proc, err := terminal.Start(terminal.Options{Args: q.Args, Dir: q.Dir, PTY: j.st.PTY, Cols: q.Cols, Rows: q.Rows}, output{j, 'o'}, output{j, 'e'})
 	if err != nil {
-		j.finish("start_failed", -1, err)
-		m.mu.Unlock()
-		return j.response()
+		return j.finish("start_failed", -1, err)
 	}
 	j.mu.Lock()
 	j.proc = proc
 	j.st.State = "running"
+	if j.stopping != "" {
+		_ = proc.Kill()
+	}
 	resp := j.response()
 	j.mu.Unlock()
-	m.mu.Unlock()
 	go func() {
 		if q.TimeoutMS > 0 {
 			timer := time.AfterFunc(time.Duration(q.TimeoutMS)*time.Millisecond, func() { _ = j.stop("timeout") })
@@ -213,7 +230,7 @@ func (j *job) read(ctx context.Context, q p.Request) p.Response {
 func (m *Manager) Do(ctx context.Context, owner string, q p.Request) p.Response {
 	switch q.Op {
 	case "open", "start":
-		return m.start(owner, q)
+		return m.start(ctx, owner, q)
 	case "list":
 		return m.list(owner)
 	}
@@ -236,6 +253,10 @@ func (m *Manager) Do(ctx context.Context, owner string, q p.Request) p.Response 
 	if j.st.Done() {
 		j.mu.Unlock()
 		return p.Fail(p.Conflict, "进程已经退出")
+	}
+	if j.proc == nil {
+		j.mu.Unlock()
+		return p.Fail(p.Busy, "任务仍在启动")
 	}
 	if q.Op == "detach" {
 		if j.st.SessionID == "" {
@@ -269,24 +290,28 @@ func (m *Manager) Do(ctx context.Context, owner string, q p.Request) p.Response 
 		return p.Fail(p.Failure, "请求已经取消")
 	}
 	j.mu.Lock()
+	if j.st.Done() || j.stopping != "" {
+		j.mu.Unlock()
+		return p.Fail(p.Conflict, "进程正在停止或已经退出")
+	}
 	if q.Seq != j.st.LastInput+1 {
 		j.mu.Unlock()
 		return p.Fail(p.Conflict, "输入序号已变更，请先读取最新会话状态")
 	}
 	j.mu.Unlock()
+	// Leave time for the final status to be published during Close.
+	writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	var err error
+	var n int
 	switch q.Op {
 	case "input":
 		if len(q.Input) == 0 || len(q.Input) > p.MaxInput {
 			return p.Fail(p.Invalid, "输入应为 1 到 %d 字节", p.MaxInput)
 		}
-		var n int
-		n, err = j.proc.Write(q.Input)
-		if n > 0 && n < len(q.Input) {
-			err = fmt.Errorf("部分写入 %d/%d 字节，请核对进程状态", n, len(q.Input))
-		}
+		n, err = j.proc.WriteContext(writeCtx, q.Input)
 	case "interrupt":
-		err = j.proc.Interrupt()
+		err = j.proc.InterruptContext(writeCtx)
 	case "resize":
 		err = j.proc.Resize(q.Cols, q.Rows)
 	case "eof":
@@ -296,6 +321,17 @@ func (m *Manager) Do(ctx context.Context, owner string, q p.Request) p.Response 
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	// A canceled OS write may have delivered a prefix (on Windows the byte
+	// count can be unavailable). Consume the sequence to prevent replay.
+	if (q.Op == "input" || q.Op == "interrupt") && err != nil && (n > 0 || writeCtx.Err() != nil) {
+		j.st.LastInput = q.Seq
+		res := p.Uncertain(q.RequestID)
+		res.Status = j.response().Status
+		if n > 0 {
+			res.Error.Hint = fmt.Sprintf("已写入 %d/%d 字节，请核对输出，勿重发原输入", n, len(q.Input))
+		}
+		return res
+	}
 	if err != nil {
 		if errors.Is(err, errors.ErrUnsupported) {
 			return p.Fail(p.Unsupported, "%v", err)

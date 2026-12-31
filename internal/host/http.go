@@ -22,16 +22,23 @@ type connection struct {
 }
 type connectionKey struct{}
 
+const responseWriteTimeout = 30 * time.Second
+
 // Revoke blocks subsequent requests on all channels, including reused connections.
 func (h *Engine) Revoke(peer string) error {
+	// Wait for already-admitted launches. Queued launches must recheck the
+	// grant after it is removed. Never hold this lock while closing sockets.
+	h.launch.Lock()
 	h.mu.Lock()
 	if err := h.Grants.Set(peer, false); err != nil {
 		h.mu.Unlock()
+		h.launch.Unlock()
 		return err
 	}
 	active := h.peers[peer]
 	delete(h.peers, peer)
 	h.mu.Unlock()
+	h.launch.Unlock()
 	for c := range active {
 		c.cancel()
 		if t, ok := c.conn.(*tls.Conn); ok {
@@ -47,6 +54,7 @@ func (h *Engine) Serve(ctx context.Context, listener net.Listener) error {
 	connections := map[net.Conn]*connection{}
 	srv := &http.Server{
 		ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 20 * time.Second, IdleTimeout: 90 * time.Second,
+		WriteTimeout:   responseWriteTimeout,
 		MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0),
 		BaseContext: func(net.Listener) context.Context { return ctx },
 		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
@@ -105,11 +113,16 @@ func (h *Engine) handle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
+	// The server timeout starts at request headers. Give a long operation
+	// (e.g. package installation) its own execution time, then bound delivery.
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
 	resp := h.call(r.Context(), peer, q)
 	if r.Context().Err() != nil {
 		return
 	}
 	resp.RequestID = q.RequestID
+	_ = rc.SetWriteDeadline(time.Now().Add(responseWriteTimeout))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(resp)

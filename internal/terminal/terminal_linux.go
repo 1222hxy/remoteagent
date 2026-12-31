@@ -7,12 +7,15 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 )
 
 func DefaultShell() []string { return []string{"/bin/sh"} }
+
+func cancelWrite(f *os.File, _ <-chan struct{}) { _ = f.SetWriteDeadline(time.Now()) }
 
 func configurePipes(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

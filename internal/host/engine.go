@@ -21,6 +21,7 @@ import (
 type receipt struct {
 	digest   [32]byte
 	at       time.Time
+	jobID    string
 	ready    chan struct{}
 	response p.Response
 }
@@ -29,6 +30,7 @@ type Engine struct {
 	Grants   *identity.Grants
 	jobs     *session.Manager
 	limits   session.Limits
+	launch   sync.RWMutex // Revocation is a barrier for process admission.
 	mu       sync.Mutex
 	receipts map[string]*receipt
 	// Active calls can be cut off locally without stopping another peer.
@@ -47,14 +49,23 @@ func (h *Engine) Collect(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
-			h.jobs.Reap(now)
-			h.mu.Lock()
-			for id, r := range h.receipts {
-				if !r.at.IsZero() && now.Sub(r.at) >= h.limits.Retain {
-					delete(h.receipts, id)
-				}
-			}
-			h.mu.Unlock()
+			h.collect(now)
+		}
+	}
+}
+
+func (h *Engine) collect(now time.Time) {
+	h.jobs.Reap(now)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, r := range h.receipts {
+		if r.at.IsZero() || now.Sub(r.at) < h.limits.Retain {
+			continue
+		}
+		// A start receipt must survive as long as its job, including the
+		// result retention period measured from the end of the process.
+		if r.jobID == "" || !h.jobs.Has(r.jobID) {
+			delete(h.receipts, id)
 		}
 	}
 }
@@ -114,6 +125,11 @@ func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response 
 	h.receipts[key] = r
 	h.mu.Unlock()
 
+	starting := q.Op == "open" || q.Op == "start"
+	if starting {
+		h.launch.RLock()
+		defer h.launch.RUnlock()
+	}
 	var res p.Response
 	if ctx.Err() != nil || !h.Grants.Contains(peer) {
 		res = p.Fail(p.Denied, "连接已关闭或授权已撤销")
@@ -128,6 +144,9 @@ func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response 
 		saved = p.OK(map[string]bool{"completed": true, "query_again_for_data": true})
 	}
 	h.mu.Lock()
+	if starting && res.Status != nil {
+		r.jobID = res.Status.ID()
+	}
 	r.response = saved
 	r.at = time.Now()
 	close(r.ready)
