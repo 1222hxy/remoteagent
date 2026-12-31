@@ -4,10 +4,10 @@
 
 ```text
                  直连可用
-主控机 ractl ──────────────────→ 目标机 ra-host
+主控机 remoteagent ──────────────────→ 目标机 remoteagent host
 
                  直连不可用
-主控机 ractl ──→ 同一个中转入口 ←── 目标机 ra-host
+主控机 remoteagent ──→ 同一个中转入口 ←── 目标机 remoteagent host
 ```
 
 两条路径使用相同的设备身份、配对授权和端到端双向 TLS 1.3。命令、任务、回执和输出留在目标机。中转可见设备对索引、连接时间、流量大小及各自的入口凭据。它只配对在线连接，不执行命令，也不保存离线请求。
@@ -46,10 +46,10 @@ ra-relay serve --listen 0.0.0.0:9845 --cert /path/to/fullchain.pem --key /path/t
 
 ### 2. 主控机取得自己的指纹
 
-先把主控端令牌提供给管理进程。若管理进程已运行，先执行 `ractl manager stop`，下次调用将从当前环境重新启动。登记文件只记录令牌变量名。SSH 配置或令牌变动后也按此操作。
+先把主控端令牌提供给管理进程。若管理进程已运行，先执行 `remoteagent manager stop`，下次调用将从当前环境重新启动。登记文件只记录令牌变量名。SSH 配置或令牌变动后也按此操作。
 
 ```text
-ractl device id
+remoteagent device id
 ```
 
 通过可信渠道把打印出的完整主控指纹交给目标机操作者。在目标机独立核对指纹和中转域名。
@@ -59,47 +59,47 @@ ractl device id
 两端都没有公网 IP、目标机也不开放直连端口时，在目标机执行下面的命令。
 
 ```text
-ra-host serve --controller <主控指纹> --webapi https://relay.example.com:9845
+remoteagent host serve --controller <主控指纹> --webapi https://relay.example.com:9845
 ```
 
-首次配对时，在目标机另一个终端运行 `ra-host pair-code`，通过可信方式将完整配对码交给主控操作者。也可以使用[邀请或预授权](cli.md)。`--controller` 只选择主控，访问仍需配对。配对授予目标端当前账户的完整 Shell 权限。
+首次配对时，在目标机另一个终端运行 `remoteagent host pair-code`，通过可信方式将完整配对码交给主控操作者。也可以使用[邀请或预授权](cli.md)。`--controller` 只选择主控，访问仍需配对。配对授予目标端当前账户的完整 Shell 权限。
 
 **以后重启**时沿用相同账户、数据目录和令牌。若只有一个已配对主控，启动命令可简化为
 
 ```text
-ra-host serve --webapi https://relay.example.com:9845
+remoteagent host serve --webapi https://relay.example.com:9845
 ```
 
-执行端无需交互终端，无授权时长上限，可由服务器已有的进程管理器运行。存在多个已配对主控时，用 `--controller` 选择一个。`ra-host stop` 停止执行端并保留配对，`ra-host revoke <主控指纹>` 撤销配对并断开当前主控。重启执行端会结束它所管理的任务。
+执行端无需交互终端，无授权时长上限，可由服务器已有的进程管理器运行。存在多个已配对主控时，用 `--controller` 选择一个。`remoteagent host stop` 停止执行端并保留配对，`remoteagent host revoke <主控指纹>` 撤销配对并断开当前主控。重启执行端会结束它所管理的任务。
 
 ### 4. 主控机配对和执行
 
 ```text
-ractl device pair build-box --via webapi --relay https://relay.example.com:9845 --token-env RA_BOX_API
-ractl route status build-box --json
-ractl task run build-box --json -- hostname
+remoteagent device pair build-box --via webapi --relay https://relay.example.com:9845 --token-env RA_BOX_API
+remoteagent route status build-box --json
+remoteagent task run build-box --json -- hostname
 ```
 
-配对码从标准输入读取。成功的任务响应里可以看到 `"route":"webapi"` 和 `"mode":"relay"`。如果已经登记了 `build-box`，用 `ractl route set build-box` 代替第一条命令的 `ractl device pair build-box`，沿用后面的参数，无需重复配对。
+配对码从标准输入读取。成功的任务响应里可以看到 `"route":"webapi"` 和 `"mode":"relay"`。如果已经登记了 `build-box`，用 `remoteagent route set build-box` 代替第一条命令的 `remoteagent device pair build-box`，沿用后面的参数，无需重复配对。
 
 ## 同时启用直连和中转
 
 如果两台设备有时能在同一内网互通，可以在启动执行端时就指定目标机的私网地址。下面是一对完整的双路径配置，假设设备已登记。目标机运行第一行，主控机运行第二行。
 
 ```text
-ra-host serve --listen 192.168.1.25:8942 --webapi https://relay.example.com:9845
-ractl route set build-box --via webapi --address 192.168.1.25:8942 --relay https://relay.example.com:9845 --token-env RA_BOX_API
+remoteagent host serve --listen 192.168.1.25:8942 --webapi https://relay.example.com:9845
+remoteagent route set build-box --via webapi --address 192.168.1.25:8942 --relay https://relay.example.com:9845 --token-env RA_BOX_API
 ```
 
-同一条 `ra-host serve` 命令可以同时指定多个中转入口，所有通道共用一个任务管理器和同一位已配对主控。中转合计最多占用 32 个等待或活动连接。`ra-host serve` 输出的 `relays` 表示本次配置的入口类型，实际连通情况用主控的 `route status` 核对。
+同一条 `remoteagent host serve` 命令可以同时指定多个中转入口，所有通道共用一个任务管理器和同一位已配对主控。中转合计最多占用 32 个等待或活动连接。`remoteagent host serve` 输出的 `relays` 表示本次配置的入口类型，实际连通情况用主控的 `route status` 核对。
 
 ### 内网
 
 `lan` 直连支持下文的局域网发现。两端不在同一内网时，可用相同的 Go 中转服务。目标机把中转端的 `RA_HOST_TOKEN` 对应值放在 `RA_LAN_HOST_TOKEN` 中。
 
 ```text
-ra-host serve --listen 192.168.1.25:8942 --lan-relay https://relay.example.com:9845
-ractl route set build-box --via lan --address 192.168.1.25:8942 --relay https://relay.example.com:9845 --token-env RA_BOX_API
+remoteagent host serve --listen 192.168.1.25:8942 --lan-relay https://relay.example.com:9845
+remoteagent route set build-box --via lan --address 192.168.1.25:8942 --relay https://relay.example.com:9845 --token-env RA_BOX_API
 ```
 
 ### SSH
@@ -109,8 +109,8 @@ ractl route set build-box --via lan --address 192.168.1.25:8942 --relay https://
 中转服务器在回环地址运行 `ra-relay serve`，只需 SSH 入口可达。下例分别在目标端、主控端执行。完全不能直连时可省略第一行的 `--listen` 和第二行的 `--address`。
 
 ```text
-ra-host serve --listen 127.0.0.1:8942 --ssh ssh://relay
-ractl route set build-box --via ssh --address ssh://target --relay ssh://relay --token-env RA_BOX_SSH
+remoteagent host serve --listen 127.0.0.1:8942 --ssh ssh://relay
+remoteagent route set build-box --via ssh --address ssh://target --relay ssh://relay --token-env RA_BOX_SSH
 ```
 
 程序通过 [OpenSSH 的标准输入输出转发](https://man.openbsd.org/ssh.1) 连接两个固定的回环服务。直连时由主控连到目标机的 `127.0.0.1:8942`。中转时双方分别登录中转机并连接该机的 `127.0.0.1:9845`。管理员只需允许对应的转发目的地。程序启用[严格主机密钥检查](https://man.openbsd.org/ssh_config.5)，不请求远端 Shell，不开启反向监听。
@@ -120,8 +120,8 @@ ractl route set build-box --via ssh --address ssh://target --relay ssh://relay -
 按 [Worker 配置说明](../workers/README.md) 绑定 Durable Object 并配置 HTTPS 入口和两个独立的 Secret。目标机的 `RA_WORKERS_HOST_TOKEN` 对应 Worker 的 `HOST_TOKEN`，主控示例中的 `RA_BOX_WS` 对应 `ACCESS_TOKEN`。使用此入口无需自托管 `ra-relay`。
 
 ```text
-ra-host serve --listen 192.168.1.25:8942 --workers https://worker.example.com
-ractl route set build-box --via workers --address 192.168.1.25:8942 --relay https://worker.example.com --token-env RA_BOX_WS
+remoteagent host serve --listen 192.168.1.25:8942 --workers https://worker.example.com
+remoteagent route set build-box --via workers --address 192.168.1.25:8942 --relay https://worker.example.com --token-env RA_BOX_WS
 ```
 
 两端都填同一个 HTTPS 根地址，程序自动使用 `wss` 和 `/v2/ws`。Worker 只匹配当前在线的 WebSocket，并在每个设备对内隔离各条连接。
@@ -131,15 +131,15 @@ ractl route set build-box --via workers --address 192.168.1.25:8942 --relay http
 在目标机把监听地址指定为本机的实际私网 IP。按需添加 `--advertise` 公布服务。下列地址是示例。
 
 ```text
-ra-host serve --listen 192.168.1.25:8942 --advertise
+remoteagent host serve --listen 192.168.1.25:8942 --advertise
 ```
 
-在主控端发现并配对。完整配对码由目标机上的 `ra-host pair-code` 生成。
+在主控端发现并配对。完整配对码由目标机上的 `remoteagent host pair-code` 生成。
 
 ```text
-ractl device discover
-ractl device pair build-box --via lan --address 192.168.1.25:8942
-ractl device info build-box --json
+remoteagent device discover
+remoteagent device pair build-box --via lan --address 192.168.1.25:8942
+remoteagent device info build-box --json
 ```
 
 启用自动发现时，主控管理进程启动后浏览约两秒的 `_remoteagent._tcp.local.` 服务。`device list` 中的 `discovering` 表示本轮尚未完成。公告包含匿名实例名、协议版本、完整指纹和私网地址。只把结果作为候选，须独立核对身份。默认不公布目标机，也不会扫描地址段。多网卡机器指定具体监听 IP 可以限制公告范围。组播隔离时按地址添加。
@@ -149,10 +149,10 @@ ractl device info build-box --json
 管理进程启动时探测已登记设备。普通调用先尝试所有允许的直连路径，直连都不可用时再探测中转。每组内并行验证，默认按 `lan → ssh → workers → webapi` 选择，默认每组最多等 3 秒。慢速链路可调大 `routing.probe_timeout`。手动执行 `route status` 时会同时检查所有允许的路径，显示通道、模式、可达性、延迟、失败原因和当前选择。
 
 ```text
-ractl route status build-box --json
-ractl route lock build-box ssh
-ractl route auto build-box
-ractl route remove build-box ssh
+remoteagent route status build-box --json
+remoteagent route lock build-box ssh
+remoteagent route auto build-box
+remoteagent route remove build-box ssh
 ```
 
 `route set` 会整体替换同一通道的网络参数，保留设备身份。`route lock` 限定通道种类，仍可在该通道的直连和中转之间切换。要固定单一路径，在 `route set` 中只填该路径，再锁定通道。删除前先解除锁定，至少保留一个通道。
@@ -179,12 +179,12 @@ ractl route remove build-box ssh
 Linux 未设置 `XDG_CONFIG_HOME` 时使用 `~/.config`。给两个角色分配不同目录，让程序创建私有目录。Linux 要求当前用户持有并设为 `0700`。Windows 要求私有 ACL，避免直接复用具有继承权限的项目目录。不要共享或提交身份密钥、授权、设备和历史文件。
 
 ```text
-ractl --config examples/controller.json config --json
-ra-host --config examples/host.json config --json
-ractl manager status
-ractl manager resident
-ractl manager on-demand
-ractl manager stop
+remoteagent --config examples/controller.json config --json
+remoteagent host --config examples/host.json config --json
+remoteagent manager status
+remoteagent manager resident
+remoteagent manager on-demand
+remoteagent manager stop
 ```
 
 `config` 用于离线校验。配置文件缺省字段继承默认值，未知字段报错。修改主控配置后停止并重新启动管理进程，修改执行端配置则需安排重启，先处理运行中的任务。

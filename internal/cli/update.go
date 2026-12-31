@@ -151,22 +151,14 @@ func updateClient(ctx context.Context, install bool, progress func(int64, int64)
 	if !ok || runtime.GOARCH != "amd64" {
 		return nil, errors.New("当前构建没有匹配的发布包")
 	}
-	prefix := "remoteagent-cli-"
-	name := filepath.Base(self.Path)
-	switch name {
-	case "remoteagent":
-		prefix = "remoteagent-"
-		if runtime.GOOS == "windows" {
-			name = "RemoteAgent"
-		}
-	case "ra-host", "ractl":
-	default:
-		return nil, errors.New("当前程序不支持自动更新")
+	if self.Path != "remoteagent/cmd/remoteagent" {
+		return nil, errors.New("仅 RemoteAgent 单文件版支持自动更新")
 	}
+	name := "remoteagent"
 	if runtime.GOOS == "windows" {
-		name += ".exe"
+		name = "RemoteAgent.exe"
 	}
-	asset := prefix + strings.TrimPrefix(rel.Tag, "v") + "-" + runtime.GOOS + "-amd64.zip"
+	asset := "remoteagent-" + strings.TrimPrefix(rel.Tag, "v") + "-" + runtime.GOOS + "-amd64.zip"
 	for _, a := range rel.Assets {
 		if a.Name != asset {
 			continue

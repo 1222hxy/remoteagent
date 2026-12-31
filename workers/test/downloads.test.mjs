@@ -32,8 +32,16 @@ test("updates stay on the download domain and only proxy matching release files"
   assert.equal(result.status, 200);
   assert.equal(result.headers.get("location"), null);
   assert.equal(upstream.at(-1), "https://github.com/1222hxy/remoteagent/releases/download/v0.2.3/"+name);
-  await request("win.zip");
-  assert.equal(upstream.at(-1), "https://github.com/1222hxy/remoteagent/releases/latest/download/ra-host-windows-amd64.zip");
+  for(const name of ["RemoteAgent.exe", "remoteagent"]) {
+    const binary=await request(name);
+    assert.equal(binary.status,200);
+    assert.equal(binary.headers.get("Content-Disposition"), 'attachment; filename="'+name+'"');
+    assert.equal(upstream.at(-1), "https://github.com/1222hxy/remoteagent/releases/latest/download/"+name);
+    assert.equal((await request(name,"HEAD")).body,null);
+  }
+  for(const old of ["ps","sh","win","linux","win.zip","updates/remoteagent-cli-0.2.3-windows-amd64.zip"]) {
+    assert.equal((await request(old)).status,404);
+  }
   hits.clear();
   release.prerelease = true;
   assert.equal((await request("updates/latest")).status, 502);

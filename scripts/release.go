@@ -4,9 +4,7 @@
 package main
 
 import (
-	"archive/tar"
 	"archive/zip"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
 	"flag"
@@ -72,7 +70,7 @@ func release(out string) error {
 			// Bundle sources only. Never walk node_modules or local configuration.
 			for _, name := range []string{
 				"README.md", "package.json", "package-lock.json", "tsconfig.json",
-				"cloudflare.config.ts", "src/index.ts", "src/device-hub.ts", "src/mcp.ts",
+				"cloudflare.config.ts", "src/index.ts", "src/device-hub.ts", "src/mcp.ts", "src/home.ts", "src/illustration.ts",
 				"test/entry.test.mjs", "test/device-hub.test.mjs", "test/mcp.test.mjs",
 			} {
 				files = append(files, entry{filepath.Join("workers", name), name, 0644})
@@ -91,10 +89,7 @@ func release(out string) error {
 				// Set the archive mode explicitly even when building Linux on Windows.
 				return entry{filepath.Join(dir, name), name, 0755}
 			}
-			args := []string{"build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", dir}
-			for _, name := range []string{"remoteagent", "ractl", "ra-host", "ra-relay"} {
-				args = append(args, "./cmd/"+name)
-			}
+			args := []string{"build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", dir, "./cmd/remoteagent"}
 			cmd := exec.Command("go", args...)
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+arch, "GOAMD64=v1")
 			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -105,29 +100,20 @@ func release(out string) error {
 			if err != nil {
 				return err
 			}
-			// A stable asset name keeps the one-line install independent of the version.
-			hostFiles := append([]entry{binary("ra-host"), license}, notices...)
-			if err := pack("ra-host-"+target+".tgz", hostFiles, writeHost); err != nil {
-				return err
-			}
-			// Windows PowerShell can unpack ZIP files even without curl.exe or tar.exe.
-			if goos == "windows" {
-				if err := pack("ra-host-"+target+".zip", hostFiles, writeZip); err != nil {
-					return err
-				}
-			}
 			app := binary("remoteagent")
 			if goos == "windows" {
 				app.name = "RemoteAgent.exe"
 			}
+			// The public download is the same binary as the validated updater payload.
+			if err := pack(app.name, []entry{app}, func(w io.Writer, files []entry) error { return files[0].copyTo(w) }); err != nil {
+				return err
+			}
+			if err := os.Chmod(filepath.Join(out, app.name), 0755); err != nil {
+				return err
+			}
 			files = append(files, notices...)
 			for _, name := range docs {
 				files = append(files, entry{name, filepath.ToSlash(name), 0644})
-			}
-			// Keep legacy names for scripts and the optional standalone relay.
-			legacy := append([]entry{binary("ractl"), binary("ra-host"), binary("ra-relay")}, files...)
-			if err := pack("remoteagent-cli-"+version.Current+"-"+target+".zip", legacy, writeZip); err != nil {
-				return err
 			}
 			files = append([]entry{app}, files...)
 		}
@@ -213,27 +199,6 @@ func archive(path string, files []entry, write func(io.Writer, []entry) error) (
 		return nil, err
 	}
 	return digest.Sum(nil), nil
-}
-
-func writeHost(out io.Writer, files []entry) error {
-	gz := gzip.NewWriter(out)
-	t := tar.NewWriter(gz)
-	for _, file := range files {
-		info, err := os.Lstat(file.source)
-		if err != nil {
-			return err
-		}
-		if err := t.WriteHeader(&tar.Header{Name: "ra-bin/" + file.name, Mode: int64(file.mode), Size: info.Size()}); err != nil {
-			return err
-		}
-		if err := file.copyTo(t); err != nil {
-			return err
-		}
-	}
-	if err := t.Close(); err != nil {
-		return err
-	}
-	return gz.Close()
 }
 
 func writeZip(out io.Writer, files []entry) error {

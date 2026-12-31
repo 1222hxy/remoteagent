@@ -21,7 +21,7 @@ import (
 	"remoteagent/internal/relay"
 )
 
-// TestCLI uses the packaged binaries. It never publishes a service on the LAN.
+// TestCLI runs both roles through the same executable. It never publishes a service on the LAN.
 func TestCLI(t *testing.T) {
 	bin := os.Getenv("RA_BIN_DIR")
 	if bin == "" {
@@ -40,10 +40,12 @@ func TestCLI(t *testing.T) {
 	}
 	command := func(name string, args ...string) *exec.Cmd {
 		flags := []string{"--home", filepath.Join(dir, name), "--json"}
-		if name == "ractl" {
+		if name == "controller" {
 			flags = append(flags, "--config", cfg)
+		} else {
+			flags = append(flags, "host")
 		}
-		return exec.CommandContext(ctx, filepath.Join(bin, name+ext), append(flags, args...)...)
+		return exec.CommandContext(ctx, filepath.Join(bin, "remoteagent"+ext), append(flags, args...)...)
 	}
 	access, secret := p.NewID(), p.NewID()
 	broker, err := relay.NewPairs(access, secret)
@@ -57,7 +59,7 @@ func TestCLI(t *testing.T) {
 	var host *exec.Cmd
 	start := func(args ...string) string {
 		t.Helper()
-		host = command("ra-host", append([]string{"serve"}, args...)...)
+		host = command("host", append([]string{"serve"}, args...)...)
 		host.Env = append(os.Environ(), "RA_HOST_TOKEN="+secret)
 		out, err := host.StdoutPipe()
 		if err != nil {
@@ -74,9 +76,9 @@ func TestCLI(t *testing.T) {
 		return boot.Data.Listen
 	}
 	defer func() {
-		_ = command("ractl", "manager", "stop").Run()
+		_ = command("controller", "manager", "stop").Run()
 		if host != nil && host.Process != nil && host.ProcessState == nil {
-			_ = command("ra-host", "stop").Run()
+			_ = command("host", "stop").Run()
 			if err := host.Wait(); err != nil {
 				t.Errorf("host stop: %v", err)
 			}
@@ -104,9 +106,9 @@ func TestCLI(t *testing.T) {
 		}
 		return v
 	}
-	ctl := func(args ...string) p.Response { t.Helper(); return run("ractl", "", args...) }
-	token := field(run("ra-host", "", "pair-code"))
-	run("ractl", token, "device", "pair", "local", "--address", listen)
+	ctl := func(args ...string) p.Response { t.Helper(); return run("controller", "", args...) }
+	token := field(run("host", "", "pair-code"))
+	run("controller", token, "device", "pair", "local", "--address", listen)
 	ctrl := field(ctl("device", "id"))
 	task := ctl("task", "run", "local", "--", "hostname")
 	if task.Status == nil || task.ExitCode == nil || *task.ExitCode != 0 || len(task.Chunks) == 0 || task.Chunks[0].Text == "" {
@@ -117,7 +119,7 @@ func TestCLI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		failure = []string{"cmd.exe", "/d", "/c", "exit 7"}
 	}
-	data, err := command("ractl", append([]string{"task", "run", "local", "--"}, failure...)...).Output()
+	data, err := command("controller", append([]string{"task", "run", "local", "--"}, failure...)...).Output()
 	var exit *exec.ExitError
 	var failed p.Response
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || json.Unmarshal(data, &failed) != nil ||
@@ -165,7 +167,7 @@ func TestCLI(t *testing.T) {
 	}
 	// A server with one paired controller restarts without a terminal,
 	// another pairing code, a controller flag or a direct listener.
-	run("ra-host", "", "stop")
+	run("host", "", "stop")
 	if err := host.Wait(); err != nil {
 		t.Fatal(err)
 	}
@@ -176,16 +178,16 @@ func TestCLI(t *testing.T) {
 	if got := ctl("task", "run", "local", "--", "hostname"); got.Mode != "relay" || got.ExitCode == nil || *got.ExitCode != 0 {
 		t.Fatalf("paired restart failed: %+v", got)
 	}
-	run("ra-host", "", "revoke", ctrl)
+	run("host", "", "revoke", ctrl)
 	if err := host.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	revoked := command("ra-host", "serve", "--webapi", api.URL)
+	revoked := command("host", "serve", "--webapi", api.URL)
 	revoked.Env = host.Env
 	if err := revoked.Run(); err == nil || ctx.Err() != nil {
 		t.Fatal("revoked controller reused on restart")
 	}
-	e := command("ractl", "tools", "system", "local").Run()
+	e := command("controller", "tools", "system", "local").Run()
 	if !errors.As(e, &exit) || exit.ExitCode() != 4 {
 		t.Fatalf("expected stopped host (4), got %v", e)
 	}

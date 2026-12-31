@@ -235,11 +235,11 @@ async function waitFor(check) {
   assert.fail("Timed out waiting for host");
 }
 
-test("real ra-host reports metrics and transfers files and runs commands through MCP", { skip: !host }, async t => {
+test("single-file RemoteAgent reports metrics and transfers files and runs commands through MCP", { skip: !host }, async t => {
   assert.ok(isAbsolute(host), "RA_MCP_TEST_HOST must be an absolute path");
   const root = await mkdtemp(join(tmpdir(), "ra-mcp-"));
   const home = join(root, "host");
-  // Let ra-host create the directory with the platform's private permissions.
+  // Let RemoteAgent create the directory with the platform's private permissions.
   const env = { RA_MCP_HOST_TOKEN: deviceToken };
   for (const name of ["PATH", "SystemRoot", "TEMP", "TMP", "PATHEXT", "WINDIR", "LANG"]) {
     if (process.env[name]) env[name] = process.env[name];
@@ -259,8 +259,8 @@ test("real ra-host reports metrics and transfers files and runs commands through
     }
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   });
-  execFileSync(host, ["--home", home, "config"], options);
-  child = spawn(host, ["--home", home, "serve", "--mcp", url.origin, "--name", "test"], {
+  execFileSync(host, ["--home", home, "host", "config"], options);
+  child = spawn(host, ["--home", home, "host", "serve", "--mcp", url.origin, "--name", "test"], {
     ...options, stdio: ["ignore", "ignore", "pipe"],
   });
   let stderr = "";

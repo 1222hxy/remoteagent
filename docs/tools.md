@@ -1,10 +1,10 @@
 # 按需管理已配对的设备
 
-用 `ractl tools <模块> <设备> [操作] [参数...] [--confirm]` 调用。所有路径、进程号和包名都属于目标机。工具使用 `ra-host` 当前账户的权限，不请求提权，不定期采集或上报数据。
+用 `remoteagent tools <模块> <设备> [操作] [参数...] [--confirm]` 调用。所有路径、进程号和包名都属于目标机。工具使用 `remoteagent host` 当前账户的权限，不请求提权，不定期采集或上报数据。
 
 ## 先查看可用操作
 
-用 `ractl tools capabilities <设备>` 查询八个模块。要获取已配对设备 `build-box` 的 JSON 结果，运行 `ractl tools capabilities build-box --json`。该命令不接受操作名或其他位置参数。
+用 `remoteagent tools capabilities <设备>` 查询八个模块。要获取已配对设备 `build-box` 的 JSON 结果，运行 `remoteagent tools capabilities build-box --json`。该命令不接受操作名或其他位置参数。
 
 每个模块的 `actions` 列出支持的操作名。`system` 和 `hardware` 的列表为空，调用时省略操作名。依赖外部程序的模块还会列出 `tools`，其中 `name` 是程序名，`used_by` 标明受影响的操作或字段。例如，缺少 `nvidia-smi` 只影响 `system` 的 `gpu` 字段。
 
@@ -15,11 +15,11 @@
 以下示例假设已配对的 Linux 设备别名为 `build-box`。最后一行只预览清理范围。
 
 ```text
-ractl tools system build-box
-ractl tools disk build-box large /home 500
-ractl tools process build-box list
-ractl tools maintenance build-box services
-ractl tools disk build-box clean
+remoteagent tools system build-box
+remoteagent tools disk build-box large /home 500
+remoteagent tools process build-box list
+remoteagent tools maintenance build-box services
+remoteagent tools disk build-box clean
 ```
 
 ## 查询

@@ -10,17 +10,15 @@
 
 配对后允许受信 Worker 以本机账户执行命令、截图和读写文件。Windows 用当前用户 DPAPI 保存凭据，Linux 使用权限为 `0600` 的明文文件。仅输入自己账号申请的码。使用自建 Worker 时选 **2 → 7**，手动输入地址、设备名和 `MCP_HOST_TOKEN`。
 
-按 Worker 的 README 中「开启 ChatGPT MCP」配置域名、Cloudflare Access 和设备令牌。在目标机将 `RA_MCP_HOST_TOKEN` 设置为 Worker 的 `MCP_HOST_TOKEN`，从包含新版 `ra-host` 的目录运行。以下示例使用 PowerShell，Linux 下把 `.\ra-host.exe` 换成 `./ra-host`。
+按 Worker 的 README 中「开启 ChatGPT MCP」配置域名、Cloudflare Access 和设备令牌。在目标机将 `RA_MCP_HOST_TOKEN` 设置为 Worker 的 `MCP_HOST_TOKEN`，从下载目录运行。以下示例使用 PowerShell，Linux 下把 `.\RemoteAgent.exe` 换成 `./remoteagent`。
 
 ```powershell
-.\ra-host.exe serve --mcp https://worker.example.com --name home-pc
+.\RemoteAgent.exe host serve --mcp https://worker.example.com --name home-pc
 ```
-
-使用合并版程序时，将上面命令中的 `.\ra-host.exe serve` 换成 `.\RemoteAgent.exe host serve`，Linux 则用 `./remoteagent host serve`，其余参数相同。
 
 设备填 HTTPS 根地址，ChatGPT 添加服务器时填带 `/mcp` 的完整地址。设备别名区分大小写，使用 1 到 63 个英文字母、数字、点、下划线或短横线，开头为字母或数字。启动后看终端的连接提示，启动成功和连上云端是两个不同状态。
 
-已有 Workers 中转的设备在原来的启动命令后追加 `--mcp https://worker.example.com --name home-pc`，保留原来的中转令牌与主控选择。启用 MCP 默认不监听 TCP，已有直连需求时显式保留 `--listen`。不想继续使用时，运行 `ra-host stop`，重新启动时去掉 `--mcp` 和 `--name`。停止执行端也会结束受管任务。
+已有 Workers 中转的设备在原来的启动命令后追加 `--mcp https://worker.example.com --name home-pc`，保留原来的中转令牌与主控选择。启用 MCP 默认不监听 TCP，已有直连需求时显式保留 `--listen`。不想继续使用时，运行 `remoteagent host stop`，重新启动时去掉 `--mcp` 和 `--name`。停止执行端也会结束受管任务。
 
 ## 使用权限和升级
 
@@ -154,8 +152,8 @@ ChatGPT 使用 `/mcp`，设备使用带独立令牌的 `/v2/device` WebSocket。
 
 ```powershell
 go test ./...
-go build -o ./.tmp/mcp-test/ra-host.exe ./cmd/ra-host
-$env:RA_MCP_TEST_HOST = (Resolve-Path ./.tmp/mcp-test/ra-host.exe).Path
+go build -o ./.tmp/mcp-test/RemoteAgent.exe ./cmd/remoteagent
+$env:RA_MCP_TEST_HOST = (Resolve-Path ./.tmp/mcp-test/RemoteAgent.exe).Path
 Set-Location workers
 npm ci --ignore-scripts
 npm run typecheck

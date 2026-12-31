@@ -1,4 +1,5 @@
 import { mcpRequest } from "./mcp.ts";
+import { home } from "./home.ts";
 export { DeviceHub } from "./device-hub.ts";
 
 interface Env {
@@ -152,6 +153,7 @@ async function device(request: Request, env: Env, token: string): Promise<Respon
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/" && url.protocol === "https:") return home(request.method);
     const mcp = url.pathname === "/mcp";
     const pair = url.pathname === "/v2/pair";
     if (!mcp && !pair && url.pathname !== "/v2/ws" && url.pathname !== "/v2/device") return reject(404);

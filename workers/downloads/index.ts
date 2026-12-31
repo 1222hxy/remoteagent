@@ -1,17 +1,11 @@
-interface Installers {
-  INSTALL_PS: string;
-  INSTALL_SH: string;
-}
-
 // Only proxy official release files. Never forward the caller's headers or URL.
 const assets = new Map([
-  ["/dl/win.zip", "ra-host-windows-amd64.zip"],
-  ["/dl/win", "ra-host-windows-amd64.tgz"],
-  ["/dl/linux", "ra-host-linux-amd64.tgz"],
+  ["/dl/RemoteAgent.exe", "RemoteAgent.exe"],
+  ["/dl/remoteagent", "remoteagent"],
 ]);
 const releases = "https://github.com/1222hxy/remoteagent/releases/";
 const latest = releases + "latest/download/update.json";
-const updateFile = /^remoteagent-(?:cli-)?(\d{1,9}\.\d{1,9}\.\d{1,9})-(?:windows|linux)-amd64\.zip$/;
+const updateFile = /^remoteagent-(\d{1,9}\.\d{1,9}\.\d{1,9})-(?:windows|linux)-amd64\.zip$/;
 
 // Pin every download to the version in its filename, even if Latest changes
 // between checking and installing. Never forward an arbitrary URL or path.
@@ -48,27 +42,17 @@ function error(status: number): Response {
 }
 
 export default {
-  async fetch(request, env, ctx): Promise<Response> {
+  async fetch(request, _env, ctx): Promise<Response> {
     const url = new URL(request.url);
     const update = updateSource(url.pathname);
     const file = update?.file ?? assets.get(url.pathname);
-    const script = url.pathname === "/dl/ps" ? env.INSTALL_PS :
-      url.pathname === "/dl/sh" ? env.INSTALL_SH : undefined;
-    if ((!file && !script && !update) || url.search || url.protocol !== "https:") return error(404);
+    if ((!file && !update) || url.search || url.protocol !== "https:") return error(404);
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
     }
 
-    if (script) {
-      return new Response(request.method === "HEAD" ? null : script, {
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "X-Content-Type-Options": "nosniff",
-          "Cache-Control": "no-store",
-        },
-      });
-    }
-    const key = new Request(url.origin + url.pathname);
+    // Never reuse a stale "latest" response after changing the release layout.
+    const key = new Request(url.origin + "/single-file" + url.pathname);
     const cache = caches.default;
     const hit = await cache.match(key);
     if (hit) return request.method === "HEAD" ? new Response(null, hit) : hit;
@@ -102,4 +86,4 @@ export default {
     if (request.method === "GET") ctx.waitUntil(cache.put(key, response.clone()));
     return response;
   },
-} satisfies ExportedHandler<Installers>;
+} satisfies ExportedHandler;

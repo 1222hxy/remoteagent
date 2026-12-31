@@ -37,7 +37,7 @@ npx cf deploy --profile PROFILE --secrets-file PATH_TO_PRIVATE_JSON
 npx cf workers secrets list --worker remoteagent-ws-entry --profile PROFILE
 ```
 
-确认两个 Secret 已生效后，分别保管两端所需的令牌，删除临时合并文件。两端都填写同一个 HTTPS 根地址，程序会自动连接 `/v2/ws`。浏览器直接访问根路径返回 404，普通 HTTPS 请求访问 `/v2/ws` 返回 426。
+确认两个 Secret 已生效后，分别保管两端所需的令牌，删除临时合并文件。两端都填写同一个 HTTPS 根地址，程序会自动连接 `/v2/ws`。浏览器直接访问根路径显示项目介绍和单文件下载入口，普通 HTTPS 请求访问 `/v2/ws` 返回 426。
 
 ## 开启 ChatGPT MCP
 
@@ -52,29 +52,29 @@ npx cf workers secrets list --worker remoteagent-ws-entry --profile PROFILE
 ```
 
 4. 将 `MCP_HOST_TOKEN` 加入上述临时 Secrets JSON，保留原有两个令牌，重新构建、预览并部署。确认保留 `AssistancePair` 并添加了 SQLite 类 `DeviceHub`。MCP 两项配置缺失或令牌无效时，新入口返回 503。
-5. 目标机设置 `RA_MCP_HOST_TOKEN` 后运行 `ra-host serve --mcp https://worker.example.com --name home-pc`。看到「MCP 设备 home-pc 已连接」后，在 [ChatGPT 插件](https://chatgpt.com/plugins) 里选择添加自定义 MCP 服务器，填写 `https://worker.example.com/mcp`，选择 OAuth，使用动态客户端注册，授权并安装。参考 [官方接入说明](https://developers.openai.com/api/docs/guides/custom-mcp-server)。
+5. 目标机设置 `RA_MCP_HOST_TOKEN` 后运行 `remoteagent host serve --mcp https://worker.example.com --name home-pc`。看到「MCP 设备 home-pc 已连接」后，在 [ChatGPT 插件](https://chatgpt.com/plugins) 里选择添加自定义 MCP 服务器，填写 `https://worker.example.com/mcp`，选择 OAuth，使用动态客户端注册，授权并安装。参考 [官方接入说明](https://developers.openai.com/api/docs/guides/custom-mcp-server)。
 6. 在新聊天用 `@RemoteAgent` 查询设备。若跳出登录页或无法发现工具，先检查 Access 对未登录的 MCP 请求是否返回带 `WWW-Authenticate` 的 401，以及应用 AUD 与团队名是否正确。设备 401 表示设备令牌不匹配，409 表示设备名已占用。
 
 启动 MCP 即启用完全控制，请先限制 Access 仅允许可信账号。该模式允许直接执行任意命令、截图、读写和传输文件，权限与目标机的执行端账户相同。升级时同步更新 Worker 和执行端，并刷新 MCP 工具列表。`DeviceHub` 在 SQLite 中保留最多 256 个设备别名的状态信息，断线后可查看最后在线时间。截图、文件和命令输出会经 Worker 返回，设备表不保存这些内容。完整使用说明见源码仓库或 Worker 压缩包中的 `docs/mcp.md`。
 
 ## 原有中转的两端使用
 
-主控进程需要一个值等于 `ACCESS_TOKEN` 的环境变量，例如 `RA_BOX_WS`。目标端只设置与 `HOST_TOKEN` 对应的 `RA_WORKERS_HOST_TOKEN`。先在主控运行 `ractl device id`，在目标端通过可信方式核验打印出的完整指纹。下例需要替换示例域名和指纹。
+主控进程需要一个值等于 `ACCESS_TOKEN` 的环境变量，例如 `RA_BOX_WS`。目标端只设置与 `HOST_TOKEN` 对应的 `RA_WORKERS_HOST_TOKEN`。先在主控运行 `remoteagent device id`，在目标端通过可信方式核验打印出的完整指纹。下例需要替换示例域名和指纹。
 
 ```text
-ra-host serve --controller <主控指纹> --workers https://worker.example.com
+remoteagent host serve --controller <主控指纹> --workers https://worker.example.com
 ```
 
-首次配对时，在目标机另开终端运行 `ra-host pair-code`。主控端运行以下命令，按提示粘贴配对码。
+首次配对时，在目标机另开终端运行 `remoteagent host pair-code`。主控端运行以下命令，按提示粘贴配对码。
 
 ```text
-ractl device pair build-box --via workers --relay https://worker.example.com --token-env RA_BOX_WS
-ractl device info build-box --json
+remoteagent device pair build-box --via workers --relay https://worker.example.com --token-env RA_BOX_WS
+remoteagent device info build-box --json
 ```
 
-配对记录保留到手动撤销。已配对唯一主控时，目标端重启只需 `ra-host serve --workers https://worker.example.com`，无需交互确认。
+配对记录保留到手动撤销。已配对唯一主控时，目标端重启只需 `remoteagent host serve --workers https://worker.example.com`，无需交互确认。
 
-如需同时支持直连，在目标端启动参数中加入 `--listen 192.168.1.25:8942`，主控端在上述配对参数中加入 `--address 192.168.1.25:8942`。已登记设备用 `ractl route set build-box` 替代 `ractl device pair build-box`，保留同一组网络参数。主控优先使用直连，直连流量不经 Worker。
+如需同时支持直连，在目标端启动参数中加入 `--listen 192.168.1.25:8942`，主控端在上述配对参数中加入 `--address 192.168.1.25:8942`。已登记设备用 `remoteagent route set build-box` 替代 `remoteagent device pair build-box`，保留同一组网络参数。主控优先使用直连，直连流量不经 Worker。
 
 ## 原有中转的握手和限制
 
@@ -103,4 +103,4 @@ npm test
 npm run build
 ```
 
-测试在回环地址运行 workerd，使用临时签名和模拟的 Access 公钥端点，不访问云账户。设置环境变量 `RA_MCP_TEST_HOST` 为本机 `ra-host` 可执行文件的绝对路径，再执行 `npm test`，可同时验证真实设备进程、系统指标、命令输出和分块文件传输。未设置时仅跳过该项。
+测试在回环地址运行 workerd，使用临时签名和模拟的 Access 公钥端点，不访问云账户。设置环境变量 `RA_MCP_TEST_HOST` 为本机 `RemoteAgent` 单文件程序的绝对路径，再执行 `npm test`，可同时验证真实设备进程、系统指标、命令输出和分块文件传输。未设置时仅跳过该项。

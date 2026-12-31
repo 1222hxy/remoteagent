@@ -48,7 +48,7 @@ jobs:
       - name: Test the Worker against the local host
         working-directory: workers
         env:
-          RA_MCP_TEST_HOST: ${{ github.workspace }}/dist/linux-amd64/ra-host
+          RA_MCP_TEST_HOST: ${{ github.workspace }}/dist/linux-amd64/remoteagent
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
@@ -58,7 +58,8 @@ jobs:
           name: packages
           path: |
             dist/*.zip
-            dist/*.tgz
+            dist/RemoteAgent.exe
+            dist/remoteagent
             dist/update.json
             dist/SHA256SUMS
           if-no-files-found: error
@@ -76,7 +77,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -count=1 ./...
-      - run: go build -o ./bin/ ./cmd/...
+      - run: go build -o ./bin/ ./cmd/remoteagent
       - run: go test -tags smoke -count=1 -run 'TestCLI|TestUnifiedCLI' -timeout 90s ./tests/integration
 
   release:
@@ -130,4 +131,4 @@ jobs:
           args=(--generate-notes)
           if [[ -s "$notes" ]]; then args=(--notes-file "$notes"); fi
           gh release create "$TAG" --target "$GITHUB_SHA" --latest \
-            --title "RemoteAgent $TAG" "${args[@]}" dist/*.zip dist/*.tgz dist/update.json dist/SHA256SUMS
+            --title "RemoteAgent $TAG" "${args[@]}" dist/*.zip dist/RemoteAgent.exe dist/remoteagent dist/update.json dist/SHA256SUMS

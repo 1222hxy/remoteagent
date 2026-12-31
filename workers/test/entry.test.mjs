@@ -7,6 +7,21 @@ crypto.subtle.timingSafeEqual = timingSafeEqual;
 const tokens = { HOST_TOKEN: "h".repeat(32), ACCESS_TOKEN: "a".repeat(32) };
 const pair = "ab".repeat(32);
 
+test("public home serves only the combined client, independent of device state", async () => {
+  const visit = method => worker.fetch(new Request("https://ra.cocoseek.xyz/?from=docs", {method}), {});
+  const response = await visit("GET");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /text\/html/);
+  const html = await response.text();
+  assert.match(html, /href="https:\/\/ra.cocoseek.xyz\/dl\/RemoteAgent.exe"/);
+  assert.match(html, /href="https:\/\/ra.cocoseek.xyz\/dl\/remoteagent"/);
+  assert.ok(!html.includes("ra-host") && !html.includes("ractl"));
+  const nonce = html.match(/<script nonce="([^"]+)"/)[1];
+  assert.ok(response.headers.get("content-security-policy").includes("'nonce-"+nonce+"'"));
+  assert.equal((await visit("HEAD")).body, null);
+  assert.equal((await visit("POST")).status, 405);
+});
+
 function request(role, headers = {}, path = "/v2/ws") {
   const token = role === "host" ? tokens.HOST_TOKEN : tokens.ACCESS_TOKEN;
   return new Request("https://edge.invalid" + path, { headers: {
