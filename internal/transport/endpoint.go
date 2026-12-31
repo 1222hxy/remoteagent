@@ -87,12 +87,14 @@ func (ep *endpoint) closeIdle() {
 }
 
 func (ep *endpoint) connect(ctx context.Context) (net.Conn, error) {
-	// A controller can arrive just before the host's first offer, or while
-	// the host is replacing an offer consumed by a concurrent probe. Only
-	// retry an explicitly unmatched handshake, never application data.
+	// A controller can arrive while the listener is still starting, or while
+	// a host replaces an offer used by a concurrent probe. Retry only failed
+	// dials and explicitly unmatched handshakes, never application data.
 	c, err := ep.open(ctx)
 	for _, delay := range [...]time.Duration{80 * time.Millisecond, 240 * time.Millisecond, 720 * time.Millisecond} {
-		if ep.host || !errors.Is(err, errNoOffer) {
+		var op *net.OpError
+		dialFailed := errors.As(err, &op) && op.Op == "dial"
+		if ep.host || !(errors.Is(err, errNoOffer) || dialFailed) {
 			break
 		}
 		select {
@@ -119,14 +121,9 @@ func (ep *endpoint) open(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 	if ep.host {
-		ws.SetReadLimit(64)
-		typ, body, e := ws.Read(ctx)
-		if e != nil || typ != websocket.MessageText || string(body) != "ready" {
+		if err := waitForMatch(ctx, ws); err != nil {
 			ws.CloseNow()
-			if e != nil {
-				return nil, e
-			}
-			return nil, errors.New("中转未确认本次配对")
+			return nil, err
 		}
 		return newWSServerConn(ws), nil
 	}

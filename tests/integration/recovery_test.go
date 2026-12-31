@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -178,6 +179,15 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 	}
 	if joins.Load() != 2 {
 		t.Fatal("expected one unmatched handshake and a single reused relay connection")
+	}
+	// A role rejection happens before the application can receive input.
+	wrongRole, e := transport.NewClient(ck, hk.ID, offer)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer wrongRole.Close()
+	if _, e = wrongRole.Call(ctx, send); !errors.Is(e, transport.ErrNotSent) {
+		t.Fatalf("relay rejection was mistaken for a possible send: %v", e)
 	}
 	restored, e := net.Listen("tcp", a.Address)
 	if e != nil {

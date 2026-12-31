@@ -54,9 +54,13 @@ func NewClient(k *identity.Key, pin string, r config.Route) (*Client, error) {
 				return nil, setup
 			}
 			if ep != nil {
-				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				// Keep the relay's HTTP trace separate. A connection to the
+				// relay does not mean we could have sent a request to ra-host.
+				dial, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				stop := context.AfterFunc(ctx, cancel)
+				defer stop()
 				defer cancel()
-				return ep.connect(ctx)
+				return ep.connect(dial)
 			}
 			if r.Kind == "ssh" {
 				return sshService(ctx, r.Address, false)
