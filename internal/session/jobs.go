@@ -23,35 +23,74 @@ type Limits struct {
 
 func Defaults() Limits { return Limits{4 << 20, 30 * time.Minute, 30 * time.Minute, 32} }
 
+const (
+	maxResults     = 256
+	maxResultBytes = 64 << 20
+	maxCompletions = 1 << 14 // Matches the host's request receipt limit.
+)
+
+type completion struct {
+	id    string
+	at    time.Time
+	bytes int
+}
+
 type Manager struct {
-	mu     sync.RWMutex
-	jobs   map[string]*job
-	limits Limits
-	closed bool
+	mu          sync.RWMutex
+	jobs        map[string]*job
+	limits      Limits
+	closed      bool
+	active      int
+	completed   []completion      // Oldest first. Only the evicted prefix lacks results.
+	evicted     map[string]string // ID to owner, retained for request deduplication.
+	resultBytes int
 }
 
 func New(l Limits) *Manager {
-	return &Manager{jobs: make(map[string]*job), limits: l}
+	return &Manager{jobs: make(map[string]*job), limits: l, evicted: make(map[string]string)}
 }
 
-// Has reports whether a job is still running or retained for result lookup.
+// Has also protects a start receipt when capacity pressure removed the output
+// before its retention period elapsed.
 func (m *Manager) Has(id string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.jobs[id] != nil
+	_, known := m.evicted[id]
+	return known || m.jobs[id] != nil
+}
+
+// HasActiveTask excludes persistent shells and retained results. The owner,
+// task ID and done channel are fixed before the job becomes visible.
+func (m *Manager) HasActiveTask(owner string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.active == 0 {
+		return false
+	}
+	for _, j := range m.jobs {
+		if j.owner != owner || j.st.TaskID == "" {
+			continue
+		}
+		select {
+		case <-j.done:
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 type job struct {
-	owner                string
-	mu                   sync.Mutex
-	stdin                sync.Mutex
-	proc                 *terminal.Process
-	event                chan struct{}
-	done                 chan struct{}
-	st                   p.Status
-	log                  history
-	finished, lastAccess time.Time
-	stopping             string
+	owner      string
+	mu         sync.Mutex
+	stdin      sync.Mutex
+	proc       *terminal.Process
+	event      chan struct{}
+	done       chan struct{}
+	st         p.Status
+	log        history
+	lastAccess time.Time
+	stopping   string
 	// A user can explicitly mark a persistent prompt as idle on detach.
 	idle bool
 }
@@ -64,8 +103,10 @@ type output struct {
 func (w output) Write(b []byte) (int, error) {
 	j := w.j
 	j.mu.Lock()
-	j.log.append(b, w.stream)
-	j.notify()
+	if !j.st.Done() {
+		j.log.append(b, w.stream)
+		j.notify()
+	}
 	j.mu.Unlock()
 	return len(b), nil
 }
@@ -86,11 +127,13 @@ func (j *job) response() p.Response {
 	s := j.snapshot()
 	return p.Response{Version: 1, Status: &s}
 }
-func (j *job) finish(state string, code int, err error) p.Response {
+func (m *Manager) finish(j *job, state string, code int, err error) p.Response {
 	// Wait has closed the process descriptors. Publish the last input
 	// acknowledgement before publishing the final status.
 	j.stdin.Lock()
 	defer j.stdin.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.stopping != "" {
@@ -103,11 +146,40 @@ func (j *job) finish(state string, code int, err error) p.Response {
 	if code >= 0 && state == "exited" {
 		j.st.ExitCode = &code
 	}
-	j.finished = time.Now()
+	j.proc = nil
+	m.active--
+	now := time.Now()
+	size := cap(j.log.buf) + cap(j.log.tags) + len(j.st.Reason)
+	m.completed = append(m.completed, completion{id: j.st.ID(), at: now, bytes: size})
+	m.resultBytes += size
+	m.trim(now)
 	j.notify()
 	close(j.done)
 	return j.response()
 }
+
+// trim runs with m.mu held. Never evict a live process. Keep the newest
+// result even when its configured output buffer alone exceeds the budget.
+func (m *Manager) trim(now time.Time) {
+	for len(m.completed) > 0 {
+		old := m.completed[0]
+		if len(m.completed) <= maxCompletions && now.Sub(old.at) < m.limits.Retain {
+			break
+		}
+		delete(m.jobs, old.id)
+		delete(m.evicted, old.id)
+		m.resultBytes -= old.bytes
+		m.completed = m.completed[1:]
+	}
+	for n := len(m.completed) - len(m.evicted); n > 1 && (n > maxResults || m.resultBytes > maxResultBytes); n-- {
+		old := &m.completed[len(m.evicted)]
+		m.evicted[old.id] = m.jobs[old.id].owner
+		delete(m.jobs, old.id)
+		m.resultBytes -= old.bytes
+		old.bytes = 0
+	}
+}
+
 func (j *job) stop(why string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -145,20 +217,25 @@ func (m *Manager) start(ctx context.Context, owner string, q p.Request) p.Respon
 		j.st.TaskID = id
 	}
 	m.mu.Lock()
-	if len(m.jobs) >= m.limits.MaxJobs || m.closed {
+	if m.active >= m.limits.MaxJobs || m.closed {
 		m.mu.Unlock()
-		return p.Fail(p.Busy, "目标机达到任务上限或正在关闭")
+		return p.Fail(p.Busy, "目标机达到并发任务上限或正在关闭")
 	}
 	if ctx.Err() != nil {
 		m.mu.Unlock()
 		return p.Fail(p.Denied, "启动前请求已取消")
 	}
 	m.jobs[id] = j
+	m.active++
 	m.mu.Unlock()
 	// Reserve a slot first. Do not block unrelated jobs or output on an OS launch.
 	proc, err := terminal.Start(terminal.Options{Args: q.Args, Dir: q.Dir, PTY: j.st.PTY, Cols: q.Cols, Rows: q.Rows}, output{j, 'o'}, output{j, 'e'})
 	if err != nil {
-		return j.finish("start_failed", -1, err)
+		return m.finish(j, "start_failed", -1, err)
+	}
+	if q.CloseStdin && !j.st.PTY {
+		// Deliver EOF before publishing the process for interactive input.
+		_ = proc.CloseInput()
 	}
 	j.mu.Lock()
 	j.proc = proc
@@ -175,9 +252,9 @@ func (m *Manager) start(ctx context.Context, owner string, q p.Request) p.Respon
 		}
 		code, e := proc.Wait()
 		if e != nil {
-			j.finish("terminated", -1, e)
+			m.finish(j, "terminated", -1, e)
 		} else {
-			j.finish("exited", code, nil)
+			m.finish(j, "exited", code, nil)
 		}
 	}()
 	return resp
@@ -236,7 +313,11 @@ func (m *Manager) Do(ctx context.Context, owner string, q p.Request) p.Response 
 	}
 	m.mu.RLock()
 	j := m.jobs[q.ID]
+	evictedOwner, evicted := m.evicted[q.ID]
 	m.mu.RUnlock()
+	if evicted && evictedOwner == owner {
+		return p.Fail(p.Missing, "任务或会话已结束，结果和输出已因历史容量限制被淘汰")
+	}
 	if j == nil || j.owner != owner {
 		return p.Fail(p.Missing, "任务或会话不存在、已过期或不属于此主控机")
 	}
@@ -347,15 +428,12 @@ func (m *Manager) Do(ctx context.Context, owner string, q p.Request) p.Response 
 func (m *Manager) Reap(now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for id, j := range m.jobs {
+	m.trim(now)
+	for _, j := range m.jobs {
 		j.mu.Lock()
-		finished := j.st.Done()
-		expired := finished && now.Sub(j.finished) >= m.limits.Retain
-		idle := !finished && j.idle && now.Sub(j.lastAccess) >= m.limits.Idle
+		idle := !j.st.Done() && j.idle && now.Sub(j.lastAccess) >= m.limits.Idle
 		j.mu.Unlock()
-		if expired {
-			delete(m.jobs, id)
-		} else if idle {
+		if idle {
 			_ = j.stop("timeout")
 		}
 	}
