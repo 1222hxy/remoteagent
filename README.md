@@ -15,9 +15,24 @@
 
 ## 一行安装并运行目标端
 
-在目标机上用普通账户打开一个空目录，复制对应命令。需要 `curl` 和 `tar`，无需 Go 或管理员权限。
+在目标机上用普通账户打开一个空目录，复制对应命令。需要 `curl` 和 `tar`，无需 Go 或管理员权限。默认通过 `ra.cocoseek.xyz` 下载，目标机无需直接访问 GitHub。
 
 **Windows x64 · CMD、Windows PowerShell 5.1 和 PowerShell 7（pwsh）通用**
+
+```powershell
+cmd /d /c "curl.exe -fLo ra-host.tgz https://ra.cocoseek.xyz/dl/win && tar.exe -xzf ra-host.tgz && .\ra-bin\ra-host.exe serve"
+```
+
+**Linux x86_64**
+
+```sh
+curl -fLo ra-host.tgz https://ra.cocoseek.xyz/dl/linux && tar -xzf ra-host.tgz && ./ra-bin/ra-host serve
+```
+
+<details>
+<summary>备用安装命令 · 直接从 GitHub Releases 下载</summary>
+
+**Windows x64 · CMD 或 PowerShell**
 
 ```powershell
 cmd /d /c "curl.exe -fLo ra-host.tgz https://github.com/1222hxy/remoteagent/releases/latest/download/ra-host-windows-amd64.tgz && tar.exe -xzf ra-host.tgz && .\ra-bin\ra-host.exe serve"
@@ -29,9 +44,11 @@ cmd /d /c "curl.exe -fLo ra-host.tgz https://github.com/1222hxy/remoteagent/rele
 curl -fLo ra-host.tgz https://github.com/1222hxy/remoteagent/releases/latest/download/ra-host-linux-amd64.tgz && tar -xzf ra-host.tgz && ./ra-bin/ra-host serve
 ```
 
-命令从 [GitHub Releases](https://github.com/1222hxy/remoteagent/releases/latest) 下载 `ra-host.tgz`，解压到当前目录下的 `ra-bin`，随后在前台启动。首次运行默认监听 `127.0.0.1:8942`，不自动配对，不设置开机自启。按 Ctrl+C 停止。下次进入 `ra-bin`，运行 `.\ra-host.exe serve` 或 `./ra-host serve` 即可。
+</details>
 
-安装完成后可直接从下面第 2 步开始，在 `ra-bin` 目录生成配对码。跨机器连接需要另行[配置内网地址或中转](docs/network.md)。主控端的 `ractl` 在同一发布页的完整 ZIP 包中。
+命令把 `ra-host.tgz` 解压到当前目录下的 `ra-bin`，随后在前台启动。首次运行默认监听 `127.0.0.1:8942`，不自动配对，不设置开机自启。按 Ctrl+C 停止。下次进入 `ra-bin`，运行 `.\ra-host.exe serve` 或 `./ra-host serve` 即可。
+
+安装完成后可直接从下面第 2 步开始，在 `ra-bin` 目录生成配对码。跨机器连接需要另行[配置内网地址或中转](docs/network.md)。主控端的 `ractl` 在 [GitHub Releases](https://github.com/1222hxy/remoteagent/releases/latest) 的完整 ZIP 包中。
 
 ## 三步跑通
 
