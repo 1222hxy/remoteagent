@@ -1,24 +1,40 @@
-# RemoteAgent WebSocket 入口
+# RemoteAgent 双端 WebSocket 入口
 
-客户端通过 `wss://<入口域名>/v1/ws` 连接，在握手时发送 `Authorization: Bearer <ACCESS_TOKEN>`。入口只接受 HTTPS 上的 GET 和 WebSocket 升级请求，拒绝其他路径及查询字符串。Wrangler 配置默认关闭 workers.dev 和预览地址，未配置公开路由。
+目标机和主控机都主动连接 `wss://<入口域名>/v2/ws`。目标机用户在本机同意限时协助后，目标端为指定的已配对主控机打开等待连接。主控机加入后，两端在 WebSocket 内完成双向 TLS 身份验证。目标端负责检查设备身份和授权期限。
+
+Worker 只在两条已经打开的连接间传递二进制消息。它不连接外部源站，不执行命令，也不缓存离线消息。Cloudflare 会看到握手元数据、传输时间和消息长度。
 
 ## 配置
 
-| 绑定 | 用途 |
+| 绑定 | 配置方式 |
 | --- | --- |
-| `ORIGIN_URL` | 管理员配置的 HTTPS 源站，如 `https://origin.example.com:8443`。只填协议、主机和可选端口，不带尾部斜杠、用户信息、路径、查询或片段。 |
-| `ACCESS_TOKEN` | 客户端与入口共享的 Secret。 |
-| `ORIGIN_TOKEN` | 入口与 Go 上游共享的另一个 Secret。客户端无须持有这个值。 |
+| `HOST_TOKEN` | Worker Secret，仅目标端和 Worker 持有。 |
+| `ACCESS_TOKEN` | Worker Secret，仅主控端和 Worker 持有。 |
+| `PAIRS` | `wrangler.jsonc` 中已绑定的 Durable Object 类 `AssistancePair`，按设备对隔离。 |
 
-两个令牌各自独立随机生成，至少 32 个字符，建议用 32 字节随机数的十六进制编码。只保存令牌本身，省略 `Bearer ` 前缀。不要把令牌放进 URL、Wrangler 配置、版本库或日志。诊断时也应对整个 Authorization 头脱敏。
+两个令牌必须不同，各自独立随机生成，至少 32 个字符。建议分别使用 32 字节随机数的十六进制编码。Secret 中只保存令牌本身，省略 `Bearer ` 前缀。不要把令牌写入 URL、版本库、Wrangler 配置或日志。诊断时对整个 Authorization 头脱敏。
 
-入口使用 [Workers 的 timingSafeEqual](https://developers.cloudflare.com/workers/examples/protect-against-timing-attacks/) 验证客户端令牌，重新构造请求头，用上游令牌访问固定的 `/v1/ws`。仅保留标准握手字段，丢弃 Cookie、Set-Cookie 和自定义头。上游必须独立验证上游令牌和设备身份。入口处终止 TLS，请仅使用受信任的 Cloudflare 账户和上游。
+配置文件已声明 [Durable Object 迁移](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)，默认关闭 workers.dev、预览地址和可观测性，未配置公开路由。使用时需为入口配置可信的 HTTPS 域名和两个 Secret。两端连接同一个 Worker。
 
-请求使用 [手动重定向模式](https://developers.cloudflare.com/workers/runtime-apis/request/#redirect-handling)，只接受带有 [WebSocket](https://developers.cloudflare.com/workers/runtime-apis/websockets/) 的 101 响应。入口令牌错误返回 401，配置无效返回 503，上游跳转、握手失败或连接异常返回 502。错误响应不含上游正文、地址或异常详情。
+## 握手和限制
+
+仅接受 HTTPS 上的 `GET /v2/ws` 和 `Upgrade: websocket`，不允许查询参数。两端均发送以下请求头。
+
+| 请求头 | 目标端 | 主控端 |
+| --- | --- | --- |
+| `X-RA-Role` | `host` | `controller` |
+| `Authorization` | `Bearer <HOST_TOKEN>` | `Bearer <ACCESS_TOKEN>` |
+| `X-RA-Pair` | 两台设备的公开指纹共同生成的索引 | 与目标端相同的 64 个小写十六进制字符 |
+
+索引用于选择同一个对象，不能替代设备认证。入口用 [timingSafeEqual](https://developers.cloudflare.com/workers/examples/protect-against-timing-attacks/) 验证角色令牌。角色或索引格式错误返回 400，令牌不匹配返回 401。没有空闲的目标端连接、容量已满或配置不完整时返回 503。
+
+每个设备对最多有 16 条目标端连接，包含等待中的连接。每条只匹配一次。匹配成功后，Worker 向目标端发送一条文本消息 `ready`。此后只允许双向二进制消息，每条最多 64 KiB。文字消息、消息过大、严重积压或一端断开都会关闭这组连接，其他组仍可继续使用。
+
+Worker 使用 [WebSocket 休眠 API](https://developers.cloudflare.com/durable-objects/best-practices/websockets/) 将匹配状态附在连接上。连接断开后不能恢复原有字节流，后续配对需要目标端重新提供等待连接。
 
 ## 本地验证
 
-使用 Node.js 22.18 以上版本，在本目录执行
+使用 Node.js 22.18 或更高版本，在本目录执行以下命令。
 
 ```sh
 npm ci --ignore-scripts
@@ -26,4 +42,4 @@ npm run typecheck
 npm test
 ```
 
-测试使用虚构令牌和模拟的 fetch、101 响应，不连接真实上游，也不部署 Worker。
+单元测试使用虚构令牌，模拟 Worker 和 Durable Object 的 WebSocket 接口，不访问云账户或部署服务。

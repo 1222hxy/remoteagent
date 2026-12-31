@@ -4,5 +4,9 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
-  "observability": { "enabled": false }
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [{ "name": "PAIRS", "class_name": "AssistancePair" }]
+  },
+  "migrations": [{ "tag": "assistance-v2", "new_sqlite_classes": ["AssistancePair"] }]
 }

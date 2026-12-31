@@ -1,80 +1,86 @@
 import assert from "node:assert/strict";
 import { timingSafeEqual } from "node:crypto";
 import test from "node:test";
-import worker from "../src/index.ts";
+import worker, { AssistancePair } from "../src/index.ts";
 
-// Node's Web Crypto lacks this Workers extension. All network calls are mocked.
 crypto.subtle.timingSafeEqual = timingSafeEqual;
-const env = {
-  ACCESS_TOKEN: "a".repeat(32),
-  ORIGIN_TOKEN: "b".repeat(32),
-  ORIGIN_URL: "https://origin.invalid:8443",
-};
-function request(path = "/v1/ws", headers = {}, method = "GET") {
-  return new Request("https://edge.invalid" + path, {
-    method,
-    headers: { Upgrade: "websocket", Authorization: `Bearer ${env.ACCESS_TOKEN}`, ...headers },
-  });
+const tokens = { HOST_TOKEN: "h".repeat(32), ACCESS_TOKEN: "a".repeat(32) };
+const pair = "ab".repeat(32);
+
+function request(role, headers = {}, path = "/v2/ws") {
+  const token = role === "host" ? tokens.HOST_TOKEN : tokens.ACCESS_TOKEN;
+  return new Request("https://edge.invalid" + path, { headers: {
+    Authorization: `Bearer ${token}`, Upgrade: "websocket",
+    "X-RA-Role": role, "X-RA-Pair": pair, ...headers,
+  } });
 }
 
-test("reject invalid requests or configuration before fetching", async (t) => {
-  const upstream = t.mock.method(globalThis, "fetch", async () => new Response());
+test("reject invalid handshakes and credentials before opening an object", async (t) => {
+  const getByName = t.mock.fn();
+  const env = { ...tokens, PAIRS: { getByName } };
   for (const [req, status] of [
-    [request("/other"), 404],
-    [request("/v1/ws?target=https://other.invalid"), 400],
-    [request("/v1/ws", {}, "POST"), 405],
-    [request("/v1/ws", { Upgrade: "h2c" }), 426],
-    [request("/v1/ws", { Authorization: "" }), 401],
-    [request("/v1/ws", { Authorization: `Bearer ${env.ORIGIN_TOKEN}` }), 401],
-  ]) {
-    assert.equal((await worker.fetch(req, env)).status, status);
+    [request("host", {}, "/other"), 404],
+    [request("host", {}, "/v2/ws?target=other"), 400],
+    [request("host", { Upgrade: "h2c" }), 426],
+    [request("unknown"), 400],
+    [request("host", { "X-RA-Pair": pair.toUpperCase() }), 400],
+    [request("controller", { Authorization: `Bearer ${tokens.HOST_TOKEN}` }), 401],
+    [request("host", { Authorization: `Bearer ${tokens.ACCESS_TOKEN}` }), 401],
+  ]) assert.equal((await worker.fetch(req, env)).status, status);
+  for (const secret of ["short", tokens.HOST_TOKEN]) {
+    assert.equal((await worker.fetch(request("host"), { ...env, ACCESS_TOKEN: secret })).status, 503);
   }
-  for (const override of [
-    { ACCESS_TOKEN: "short" }, { ORIGIN_TOKEN: "short" }, { ORIGIN_TOKEN: env.ACCESS_TOKEN },
-    ...["http://example.invalid", "https://user@example.invalid", "https://example.invalid/..",
-        "https://example.invalid?", "https://example.invalid#", "https://example.invalid:65536"]
-      .map(ORIGIN_URL => ({ ORIGIN_URL })),
-  ]) {
-    assert.equal((await worker.fetch(request(), { ...env, ...override })).status, 503);
-  }
-  assert.equal(upstream.mock.callCount(), 0);
+  assert.equal(getByName.mock.callCount(), 0);
 });
 
-test("use a fixed origin, replace authorization and allowlist handshake headers", async (t) => {
-  const socket = {};
-  const upstream = t.mock.method(globalThis, "fetch", async () => ({
-    status: 101,
-    webSocket: socket,
-    headers: new Headers({ "Sec-WebSocket-Protocol": "v1", "Set-Cookie": "unused" }),
-  }));
-  // Standard Node Response does not implement Workers' 101/WebSocket response.
-  t.mock.method(globalThis, "Response", class {
-    constructor(_body, init) { return init; }
+test("pass only the verified role to the named object", async (t) => {
+  const fetch = t.mock.fn(() => new Response(null, { status: 503 }));
+  const getByName = t.mock.fn(() => ({ fetch }));
+  const req = request("controller", { Cookie: "unused", "X-Target": "unused" });
+  const res = await worker.fetch(req, { ...tokens, PAIRS: { getByName } });
+  assert.equal(res.status, 503);
+  assert.deepEqual(getByName.mock.calls[0].arguments, [pair]);
+  assert.deepEqual(fetch.mock.calls[0].arguments[1].headers, {
+    Upgrade: "websocket", "X-RA-Role": "controller",
   });
-  const response = await worker.fetch(request("/v1/ws", {
-    "Sec-WebSocket-Protocol": "v1", "Sec-WebSocket-Version": "13",
-    Cookie: "unused", "X-Target": "https://other.invalid", Connection: "Upgrade, x-target",
-  }), env);
-  const [url, init] = upstream.mock.calls[0].arguments;
-  assert.equal(url, env.ORIGIN_URL + "/v1/ws");
-  assert.equal(init.method, "GET");
-  assert.equal(init.redirect, "manual");
-  assert.deepEqual(Object.fromEntries(init.headers), {
-    authorization: `Bearer ${env.ORIGIN_TOKEN}`, connection: "Upgrade", upgrade: "websocket",
-    "sec-websocket-protocol": "v1", "sec-websocket-version": "13",
-  });
-  assert.equal(response.status, 101);
-  assert.equal(response.webSocket, socket);
-  assert.equal(response.headers.get("Sec-WebSocket-Protocol"), "v1");
-  assert.equal(response.headers.has("Set-Cookie"), false);
 });
 
-test("do not relay upstream redirects or error details", async (t) => {
-  const upstream = t.mock.method(globalThis, "fetch", async () =>
-    new Response("private", { status: 302, headers: { Location: "https://other.invalid" } }));
-  const response = await worker.fetch(request(), env);
-  assert.equal(upstream.mock.callCount(), 1);
-  assert.equal(response.status, 502);
-  assert.equal(response.headers.has("Location"), false);
-  assert.equal(await response.text(), "");
+test("restore pairings from socket state and close only the affected link", (t) => {
+  const sockets = [];
+  const state = {
+    getWebSockets: tag => sockets.filter(s => !tag || s.tags.includes(tag)),
+    acceptWebSocket(ws, tags) { ws.tags = tags; sockets.push(ws); },
+  };
+  // Node lacks the Workers WebSocketPair and HTTP 101 response extensions.
+  globalThis.WebSocketPair = class {
+    0 = {};
+    1 = {
+      readyState: WebSocket.OPEN, bufferedAmount: 0, messages: [],
+      serializeAttachment(value) { this.data = structuredClone(value); },
+      deserializeAttachment() { return this.data; },
+      send(data) { this.messages.push(data); },
+      close(code) { this.readyState = WebSocket.CLOSED; this.code = code; },
+    };
+  };
+  t.after(() => { delete globalThis.WebSocketPair; });
+  t.mock.method(globalThis, "Response", class { constructor(_, init) { return init; } });
+  const open = role => new AssistancePair(state).fetch(request(role)).status;
+  assert.equal(open("controller"), 503);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(open("host"), 101);
+    assert.equal(open("controller"), 101);
+    assert.equal(open("controller"), 503);
+  }
+  const [h1, c1, h2, c2] = sockets;
+  const obj = new AssistancePair(state);
+  const frame = new ArrayBuffer(65536);
+  obj.webSocketMessage(c1, frame);
+  assert.deepEqual(h1.messages, ["ready", frame]);
+  assert.deepEqual(h2.messages, ["ready"]);
+  obj.webSocketMessage(h1, new ArrayBuffer(65537));
+  assert.equal(c1.code, 1009);
+  assert.equal(h1.code, 1009);
+  assert.equal(c2.readyState, WebSocket.OPEN);
+  obj.webSocketClose(c2);
+  assert.equal(h2.code, 1000);
 });
