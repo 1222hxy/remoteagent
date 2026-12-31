@@ -139,6 +139,22 @@ func (c *clientCLI) managerCommand() *cobra.Command {
 				if e != nil {
 					return e
 				}
+				if action == "stop" && v.Error == nil {
+					// A subsequent CLI call may need a new configuration or new
+					// relay credentials. Do not connect it to the retiring manager.
+					for {
+						select {
+						case <-ctx.Done():
+							return errors.New("已请求停止，但本地管理进程仍在运行")
+						case <-time.After(40 * time.Millisecond):
+						}
+						check, e := control.Connect(ctx, c.dir)
+						if e != nil {
+							return c.Print(p.OK(map[string]bool{"running": false}))
+						}
+						check.Close()
+					}
+				}
 				return c.Print(v)
 			}
 			if action == "start" {

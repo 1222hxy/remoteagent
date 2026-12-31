@@ -145,10 +145,16 @@ func (h Host) Limits() (session.Limits, error) {
 	if h.Version != 1 || l.Buffer < 1024 || l.Buffer > 64<<20 || l.MaxJobs < 1 || l.MaxJobs > 1024 {
 		return l, fmt.Errorf("host 版本、缓存大小或任务数无效")
 	}
-	if _, _, err := net.SplitHostPort(h.Listen); err != nil {
-		return l, fmt.Errorf("listen 需为 host:port")
+	host, port, err := net.SplitHostPort(h.Listen)
+	if _, portErr := strconv.ParseUint(port, 10, 16); err != nil || portErr != nil || strings.ContainsAny(host, "/?#@ \t\r\n") {
+		return l, fmt.Errorf("listen 需为 host:port，端口应为 0 到 65535 的数字")
 	}
-	var err error
+	if h.BridgeListen != "" {
+		ip, port, err := net.SplitHostPort(h.BridgeListen)
+		if _, portErr := strconv.ParseUint(port, 10, 16); err != nil || portErr != nil || !net.ParseIP(ip).IsLoopback() {
+			return l, fmt.Errorf("bridge_listen 只能绑定本机回环 IP 和有效端口")
+		}
+	}
 	if l.Idle, err = duration(h.Sessions.Idle, 7*24*time.Hour); err != nil {
 		return l, err
 	}
@@ -188,8 +194,15 @@ func (r Route) Validate() error {
 		}
 	case "webapi", "workers":
 		u, err := url.Parse(r.Address)
-		if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
+		if err != nil || u.User != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") ||
+			strings.ContainsAny(r.Address, "?#") || (u.EscapedPath() != "" && u.EscapedPath() != "/") ||
+			(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
 			return fmt.Errorf("中转地址应为 HTTPS 源站，HTTP 仅限回环测试")
+		}
+		if port := u.Port(); port != "" {
+			if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+				return fmt.Errorf("中转端口应为 1 到 65535 的数字")
+			}
 		}
 		if !envRE.MatchString(r.TokenEnv) {
 			return fmt.Errorf("请指定 RA_ 开头的中转令牌环境变量名")

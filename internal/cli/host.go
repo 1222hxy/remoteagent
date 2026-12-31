@@ -179,10 +179,6 @@ func (s *Settings) serveHost(parent context.Context, dir string, cfg config.Host
 	}
 	ended := make(chan error, 4)
 	if cfg.BridgeListen != "" {
-		address, _, e := net.SplitHostPort(cfg.BridgeListen)
-		if e != nil || !net.ParseIP(address).IsLoopback() {
-			return errors.New("网关上游只能绑定本机回环地址")
-		}
 		b, e := transport.NewBridge(os.Getenv("RA_ORIGIN_TOKEN"))
 		if e != nil {
 			return e

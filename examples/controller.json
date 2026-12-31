@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "manager": {
+    "mode": "on_demand",
+    "idle_timeout": "10m"
+  },
+  "discovery": {
+    "enabled": true
+  },
+  "routing": {
+    "mode": "auto",
+    "priority": ["lan", "ssh", "workers", "webapi"],
+    "probe_timeout": "3s"
+  }
+}

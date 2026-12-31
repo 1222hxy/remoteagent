@@ -27,6 +27,8 @@ func Load(path string, out any) error {
 	if err != nil {
 		return err
 	}
+	// Some Windows text editors prefix user configuration with a UTF-8 BOM.
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	if err = Decode(data, out); err != nil {
 		return fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}

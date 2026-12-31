@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "listen": "127.0.0.1:8942",
+  "advertise": false,
+  "sessions": {
+    "output_buffer_bytes": 4194304,
+    "detached_idle_timeout": "30m",
+    "finished_retention": "30m",
+    "max_jobs": 32
+  }
+}

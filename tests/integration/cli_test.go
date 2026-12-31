@@ -115,15 +115,9 @@ func TestCLI(t *testing.T) {
 	}
 	ctl("session", "input", "local", id, "--line", setVar)
 	ctl("manager", "stop")
-	for {
-		var state struct{ Running bool }
-		if err := json.Unmarshal(ctl("manager", "status").Data, &state); err != nil {
-			t.Fatal(err)
-		}
-		if !state.Running {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+	var state struct{ Running bool }
+	if err := json.Unmarshal(ctl("manager", "status").Data, &state); err != nil || state.Running {
+		t.Fatal("manager still running after stop")
 	}
 	ctl("session", "input", "local", id, "--line", printVar)
 	ctl("session", "input", "local", id, "--line", "exit")
