@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,6 +76,11 @@ func release(out string) error {
 			if err := cmd.Run(); err != nil {
 				return fmt.Errorf("构建 %s 失败，%w", target, err)
 			}
+			notices, err := licenses(cmd.Env)
+			if err != nil {
+				return err
+			}
+			files = append(files, notices...)
 			for _, name := range docs {
 				files = append(files, entry{name, filepath.ToSlash(name), 0644})
 			}
@@ -87,6 +94,40 @@ func release(out string) error {
 		fmt.Println(filepath.Join(out, name))
 	}
 	return os.WriteFile(filepath.Join(out, "SHA256SUMS"), []byte(sums.String()), 0644)
+}
+
+// Include notices for the selected platform only. Read the original files
+// from the exact toolchain and module versions used to build the programs.
+func licenses(env []string) ([]entry, error) {
+	const format = "{{if and .Module (not .Module.Main)}}{{.Module.Path}}@{{.Module.Version}}\t{{.Module.Dir}}{{end}}"
+	cmd := exec.Command("go", "list", "-mod=readonly", "-deps", "-f", format, "./cmd/...")
+	cmd.Env = env
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	files := []entry{{filepath.Join(runtime.GOROOT(), "LICENSE"), "licenses/Go/LICENSE", 0644}}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	slices.Sort(lines)
+	for _, line := range slices.Compact(lines) {
+		id, dir, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if !ok {
+			continue
+		}
+		found := false
+		for _, name := range []string{"LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING", "NOTICE"} {
+			path := filepath.Join(dir, name)
+			if _, err := os.Stat(path); err == nil {
+				files = append(files, entry{path, "licenses/" + id + "/" + name, 0644})
+				found = true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("未找到 %s 的许可文件", id)
+		}
+	}
+	return files, nil
 }
 
 func archive(path string, files []entry) ([]byte, error) {
