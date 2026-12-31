@@ -2,16 +2,30 @@
 
 源码公开（source-available），采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。关于 Anthropic 及其关联方的使用限制和独立用户的权利，参见许可证第 2 节。
 
-让主控机上的 Codex 或用户，直接在自己已授权的 Windows 和 Linux 设备上运行命令。目标设备运行一个 Go 程序，选用 SSH 时还需要本机 OpenSSH。命令、交互式终端和最近的输出都由目标端持有，主控 CLI 退出后可以凭编号继续操作。
+RemoteAgent 让你通过交互式终端、命令行或 ChatGPT 操作已授权的 Windows 和 Linux 设备。任务、交互式终端和最近的输出都保留在目标机上，主控端退出后可以凭编号继续操作。
+
+[单文件版快速上手](#一个程序两种角色) · [接入 ChatGPT](#在-chatgpt-中使用) · [CLI 手册](docs/cli.md) · [自建云端入口](workers/README.md) · [从源码构建](#从源码构建)
 
 | 所在位置 | 程序 | 用途 |
 | --- | --- | --- |
-| 主控机 | `ractl` | 配对、选路、执行命令、接入终端，支持文本、JSON 和 JSONL |
-| 目标机 | `ra-host` | 检查已保存的授权，运行任务与 Windows ConPTY 或 Linux PTY，提供八项按需工具 |
+| 主控机 | `RemoteAgent` → 主控端 | 配对、选路、执行命令、接入终端，提供交互式 TUI 和文本、JSON、JSONL 输出 |
+| 目标机 | `RemoteAgent` → 被控端 | 检查已保存的授权，运行任务与 Windows ConPTY 或 Linux PTY，提供八项按需工具 |
 | 可选的自托管网关 | `ra-relay` | 匹配两端主动建立的连接，支持 HTTPS 长轮询和受限 SSH 通道 |
-| 可选的 Cloudflare 入口 | [workers/](workers/README.md) | 用 TypeScript 和 Durable Objects 匹配两端的 WebSocket |
+| 可选的 Cloudflare 入口 | [workers/](workers/README.md) | 中转两端的 WebSocket，也可为 ChatGPT 提供远程 MCP 工具 |
 
-**配对会授予目标端当前账户的完整 Shell 权限。** 请使用合适的普通账户启动 `ra-host`，只授权可信主控机。程序不会自行提权或安装系统服务。当前版本提供 CLI，不包含 Web 面板、自动巡检和告警。
+**配对会授予目标端当前账户的完整 Shell 权限。** 请使用普通账户启动被控端，只授权可信的主控机和云端入口。程序不会自行提权或安装系统服务。
+
+## 一个程序，两种角色
+
+在两台电脑上分别打开同一个 `RemoteAgent.exe`。Linux 运行 `./remoteagent`。每次启动先选角色，默认不会开始监听。
+
+1. **被控电脑按 2 → 1**，选择局域网地址，再选「生成一次性配对码」。记下界面中的地址和端口，保持窗口打开。只在同机测试时选择 `127.0.0.1`。
+2. **主控电脑按 1**，输入 `/pair`，选择「局域网直连」，依次填写被控端地址、设备别名和完整配对码。核对指纹后确认。之后直接从列表选择设备。
+3. 主控端输入 `/back` 可切换角色。被控端选择「停止被控端并返回」会结束受管任务和会话。首页按 `3` 可选 English 或旧版 Windows 兼容模式，语言偏好会自动保存。
+
+跨网络使用时先准备好[云端入口](workers/README.md)。被控电脑按 **2 → 2** 选 Cloudflare Workers 中转，按 **2 → 3** 输入 ChatGPT 生成的 6 位授权码并[自动连接 MCP](docs/mcp.md)，按 **2 → 4** 配置直连优先和中转备用。保存连接后下次按 **2 → 6** 复用。主控端输入 `/` 可以从菜单选取指纹、配对与通道设置。详见[交互式控制台](docs/cli.md#交互式控制台)。
+
+命令行示例沿用兼容包 `remoteagent-cli-*.zip` 中的命令名。使用单文件版时，将 `ractl` 换成 `RemoteAgent`，将 `ra-host` 换成 `RemoteAgent host`。
 
 ## 一行安装并运行目标端
 
@@ -70,9 +84,31 @@ powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; Invoke-WebReq
 
 不能使用命令行下载时，可用浏览器下载 [Windows ZIP](https://ra.cocoseek.xyz/dl/win.zip) 或 [Linux TGZ](https://ra.cocoseek.xyz/dl/linux)，复制到目标机后解压，在程序所在目录启动。
 
-安装完成后可直接从下面第 2 步开始，在 `ra-bin` 目录生成配对码。跨机器连接需要另行[配置内网地址或中转](docs/network.md)。主控端的 `ractl` 在 [GitHub Releases](https://github.com/1222hxy/remoteagent/releases/latest) 的完整 ZIP 包中。
+安装完成后可直接从下面第 2 步开始，在 `ra-bin` 目录生成配对码。跨机器连接需要另行[配置内网地址或中转](docs/network.md)。主控端可使用单文件版或 [GitHub Releases](https://github.com/1222hxy/remoteagent/releases/latest) 的 CLI 兼容包。
 
-## 三步跑通
+## 客户端更新
+
+`RemoteAgent update --check` 只查询项目 GitHub Releases 的稳定版本。`RemoteAgent update` 下载匹配平台的包，核对发布资产的 SHA-256、程序标识和系统架构，再替换当前程序，下次启动生效。`ra-host` 和 `ractl` 也支持这两个命令。
+
+自动更新默认关闭。将本机环境变量 `RA_AUTO_UPDATE` 设为 `1`，启动控制台或执行 `ra-host serve` 时会自动检查并安装新版本。更新失败时继续启动原版本。不会自动重启或更改云端 Worker。
+
+## 在 ChatGPT 中使用
+
+单文件版内置 `https://ra.cocoseek.xyz/mcp`。如果你信任该入口且已获访问授权，可直接使用短码配对。
+
+1. 在 ChatGPT 中连接 RemoteAgent，完成 Cloudflare Access 登录，发送「@RemoteAgent 生成配对码」。
+2. 目标机打开 RemoteAgent，按 **2 → 3**，在 3 分钟内输入一次性 6 位码。再次进入时会自动重连。
+3. 在被控端面板查看连接状态和实时活动。按 `Tab` 切换详情，`C` 复制脱敏预览，`U` 切换地址显示，`H` 隐藏详情和地址。
+
+使用自建 Worker 时，先配置 Cloudflare Access 和目标端环境变量 `RA_MCP_HOST_TOKEN`。在目标机运行以下命令，或在单文件版中按 **2 → 7** 手动配置。
+
+```text
+ra-host serve --mcp https://worker.example.com --name home-pc
+```
+
+在 ChatGPT 网页端添加并安装 `https://worker.example.com/mcp`，然后试试「@RemoteAgent 列出在线设备，看看 home-pc 的系统盘还剩多少空间」。启动 MCP 即允许通过 Access 的用户以执行端账户直接运行任意命令、查看截图、管理和传输文件。请只连接受信任的 Worker，并限制 Access 登录账号。离线设备仍显示上次在线时间。详见 [MCP 使用与验收说明](docs/mcp.md) 和 [Worker 部署说明](workers/README.md)。
+
+## 三步跑通 CLI
 
 解压与系统匹配的压缩包，在解压目录打开终端。第一次可以在同一台电脑上试用。以下以 PowerShell 为例，Linux 把 `.\ra-host.exe` 和 `.\ractl.exe` 分别换成 `./ra-host` 和 `./ractl`。程序已加入 PATH 时可直接用命令名。
 
@@ -98,6 +134,8 @@ powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; Invoke-WebReq
 ```
 
 核对 `device info` 返回的系统、主机名和指纹。最后两条命令分别返回目标机名称和它能提供的操作。配对持久保存，重启后沿用同一账户和数据目录即可。
+
+配对后，运行 `ractl` 选择设备，也可以用 `ractl tui build-box` 直接进入。输入 `/` 打开命令菜单，试试 `/system` 查看资源用量。普通输入会作为远端 Shell 命令，按 Enter 直接执行。
 
 **两台电脑在同一内网时**，把下面的示例地址替换为目标机实际的私网 IP。启动后按上面的第 2 步生成配对码。`--advertise` 只用于允许同网段发现，可省略。
 
@@ -141,7 +179,8 @@ ractl task status build-box <task_id> --json
 - [CLI 与 Codex 使用手册](docs/cli.md) 包含三种配对方式、按键、续读、退出码和故障处理。
 - [网络通道与配置](docs/network.md) 说明自动选路、锁定、弱网恢复与中转前提。
 - [八项按需管理工具](docs/tools.md) 列出系统、硬件、磁盘、进程、软件、网络、维护和电源操作。
-- [验证记录](docs/validation.md) 区分本机实测、跨系统互通、未验证的部署与系统操作。
+- [MCP 使用与验收](docs/mcp.md) 介绍设备授权、实时活动面板和排错方法。
+- [0.2.1 验证记录](docs/validation.md) 记录此前版本的跨系统互通与部署验证范围。
 
 ## 停止与撤销
 
@@ -151,14 +190,14 @@ ractl task status build-box <task_id> --json
 
 ## 从源码构建
 
-使用 Go 1.26。三个 Go 程序独立运行，无需 Node.js 或 Python。已有源码时，直接从仓库根目录执行构建和测试命令。
+使用 Go 1.26。只需单文件版时，在仓库根目录运行 `go build -o ./bin/ ./cmd/remoteagent`。下面的命令会同时构建单文件版和独立 CLI，并运行测试。
 
 ```sh
 git clone https://github.com/1222hxy/remoteagent.git
 cd remoteagent
 go build -o ./bin/ ./cmd/...
 go test ./...
-go test -tags smoke -count=1 -run TestCLI ./tests/integration
+go test -tags smoke -count=1 -run 'TestCLI|TestUnifiedCLI' ./tests/integration
 ```
 
-`go run ./scripts/release.go -out dist/0.2.1` 生成 Windows 和 Linux 的 AMD64 目标端 TGZ 包、Windows 目标端 ZIP 包、完整 ZIP 包、独立的 Workers 源码包及 `dist/0.2.1/SHA256SUMS`。只在开发或部署 Worker 时需要它的工具链，参见 [Workers 说明](workers/README.md)。
+`go run ./scripts/release.go -out dist/0.2.2` 生成 Windows 和 Linux AMD64 单文件版、CLI 兼容包、独立目标端安装包、Workers 源码包及 `SHA256SUMS`。只有开发或部署 Worker 时需要 Node.js，参见 [Workers 说明](workers/README.md)。

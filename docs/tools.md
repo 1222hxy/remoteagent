@@ -26,12 +26,13 @@ ractl tools disk build-box clean
 
 | 模块 | 设备名之后的操作和参数 | 结果与限制 |
 | --- | --- | --- |
-| `system` | 无 | CPU 使用率、内存、系统盘空间、网络收发速率和 GPU。CPU 与网络取约 250 毫秒的样本。GPU 读取系统目录中的 `nvidia-smi`，返回带单位的 CSV 文本。 |
-| `hardware` | 无 | 设备与 CPU 型号、逻辑 CPU 数、温度和电池健康度。健康度按满充容量除以设计容量计算。硬件或驱动未提供数据时，查看对应字段的 `unavailable`。 |
+| `system` | 无 | CPU 使用率、内存、系统盘空间、网络收发速率和 GPU。CPU 与网络取约 250 毫秒的样本。`uptime_seconds` 为开机秒数。`gpu` 为 `nvidia-smi` 提供的显卡对象数组，含 `utilization_percent`、`memory_used_mib`、`memory_total_mib`、`temperature_c`、`power_w`。 |
+| `hardware` | 无 | 设备与 CPU 型号、逻辑 CPU 数、CPU 温度、电量、充电状态和电池健康度。健康度按满充容量除以设计容量计算。硬件或驱动未提供数据时返回 `null`，具体原因见 `errors` 下的同名字段。Windows 优先读取 LibreHardwareMonitor 或 OpenHardwareMonitor 的 WMI 数据。 |
 | `disk` | `usage [绝对路径]`（默认） | 返回该路径所在文件系统的容量与占用。省略路径时取系统盘。 |
+| `disk` | `list` | 查询本机挂载分区。容量单位为字节，`used_percent` 为百分比，`fstype` 为文件系统类型。不提供 inode 统计时省略对应字段。 |
 | `disk` | `large <绝对目录> [最小MiB]` | 默认下限 100 MiB，按大小列出最多 20 个普通文件。遍历上限 10 万个条目，达到上限后标记 `partial`。`skipped` 是遇到读取错误的条目数。 |
 | `process` | `list`（默认） | 最多列出 2048 个进程。包含可读取的 PID、名称、启动时间 `started_ms`、累计 CPU 秒数和常驻内存字节数。 |
-| `software` | `list`（默认） | Windows 调用 WinGet，Debian/Ubuntu 调用 `dpkg-query` 并保留包状态。包管理器可能需要访问软件源。 |
+| `software` | `list`（默认） | Windows 查询当前用户与机器级 32/64 位卸载注册表，不访问软件源，可能不包含仅通过商店安装的应用或便携软件。Debian/Ubuntu 使用 `dpkg-query` 并保留包状态。 |
 | `network` | `interfaces`（默认）、`dns <主机>`、`ping <主机>` | 查看网卡、解析地址或用系统 ping 查看连通性、延迟与丢包。每次只接受一个主机名或 IP，ping 取首个解析地址发送 4 次请求。解析与探测合计限时 12 秒。ICMP 被阻断也会造成超时。 |
 | `maintenance` | `services`（默认）、`startup`、`logs` | 查看服务、启动项或最近 40 条系统日志。Windows 使用 WMI 和 `wevtutil`，Linux 使用 systemd，启动项限已启用的服务。日志可能含敏感内容，请按需读取。 |
 

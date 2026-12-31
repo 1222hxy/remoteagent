@@ -1,4 +1,6 @@
 /bin/
+/ra-bin/
+/remoteagent
 /dist/
 /.tmp/
 *.exe
