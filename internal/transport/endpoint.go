@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"remoteagent/internal/config"
+	p "remoteagent/internal/protocol"
 )
 
 type endpoint struct {
@@ -28,7 +28,6 @@ type endpoint struct {
 var errWaiting = errors.New("尚无主控接入")
 var errNoOffer = errors.New("中转暂无匹配的在线设备或容量不足")
 var errCredentials = errors.New("中转拒绝此角色凭据")
-var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 
 func relayError(status int) error {
 	switch status {
@@ -48,7 +47,7 @@ func newEndpoint(r config.Route, hostID, controllerID, token string, host bool) 
 	if r.Relay == "" || r.Address != "" {
 		return nil, errors.New("需要单独的中转入口")
 	}
-	if len(token) < 32 || len(token) > 4096 || !tokenPattern.MatchString(token) {
+	if !p.ValidRelayToken(token) {
 		return nil, fmt.Errorf("环境变量 %s 缺少有效中转令牌", r.TokenEnv)
 	}
 	// The public index selects a room. Only the inner mutual TLS handshake

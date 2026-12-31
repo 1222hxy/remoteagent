@@ -6,7 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 )
+
+var relayBearer = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+
+func ValidRelayToken(s string) bool {
+	return len(s) >= 32 && len(s) <= 4096 && relayBearer.MatchString(s)
+}
 
 const (
 	Version     = 1

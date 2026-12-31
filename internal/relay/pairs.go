@@ -48,16 +48,13 @@ const (
 )
 
 func NewPairs(controllerToken, hostToken string) (*Pairs, error) {
-	if controllerToken == hostToken || !validToken(controllerToken) || !validToken(hostToken) {
-		return nil, errors.New("RA_RELAY_TOKEN 和 RA_HOST_TOKEN 需要不同的 Bearer 令牌，每个至少 32 字节")
+	if controllerToken == hostToken || !p.ValidRelayToken(controllerToken) || !p.ValidRelayToken(hostToken) {
+		return nil, errors.New("RA_RELAY_TOKEN 和 RA_HOST_TOKEN 需要不同的 Bearer 令牌，每个 32 到 4096 字节")
 	}
 	return &Pairs{host: "Bearer " + hostToken, controller: "Bearer " + controllerToken, waiting: make(map[*offer]struct{}), live: make(map[string]*participant)}, nil
 }
 
-var bearer = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 var pairID = regexp.MustCompile(`^[a-f0-9]{64}$`)
-
-func validToken(s string) bool { return len(s) >= 32 && len(s) <= 4096 && bearer.MatchString(s) }
 
 func (s *Pairs) Close() error {
 	s.mu.Lock()

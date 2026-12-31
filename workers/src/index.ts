@@ -9,7 +9,8 @@ const maxMessage = 64 * 1024;
 const encoder = new TextEncoder();
 
 function validToken(token: string): boolean {
-  return typeof token === "string" && token.length >= 32 && /^[A-Za-z0-9._~+/-]+=*$/.test(token);
+  return typeof token === "string" && token.length >= 32 && token.length <= 4096 &&
+    /^[A-Za-z0-9._~+/-]+=*$/.test(token);
 }
 
 function authorized(header: string | null, token: string): boolean {

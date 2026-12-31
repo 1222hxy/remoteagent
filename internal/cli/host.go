@@ -47,7 +47,9 @@ func Host(ctx context.Context) int {
 		}
 		return s.serveHost(ctx, dir, cfg, &share)
 	}}
-	serve.Flags().StringVar(&listen, "listen", "", "直连监听 IP:端口（默认 127.0.0.1:8942）")
+	serve.Long = "仅直连时默认监听 127.0.0.1:8942。指定中转时，目标机须前台核对主控指纹，主动连接中转。需要同时直连时请显式指定 --listen。"
+	serve.Example = "  ra-host serve --controller <主控指纹> --webapi https://relay.example.com\n  ra-host serve --listen 127.0.0.1:8942 --controller <主控指纹> --ssh ssh://relay"
+	serve.Flags().StringVar(&listen, "listen", "", "直连监听 IP:端口，中转时默认不监听")
 	serve.Flags().BoolVar(&advertise, "advertise", false, "在指定私网接口上公布 RemoteAgent 服务")
 	share.flags(serve)
 	root.AddCommand(serve)

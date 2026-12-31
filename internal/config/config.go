@@ -204,8 +204,8 @@ func (r Route) Validate() error {
 		n, e := strconv.ParseUint(port, 10, 16)
 		if r.Kind == "ssh" {
 			_, alias := SSHAlias(r.Address)
-			if !alias && (err != nil || e != nil || n == 0 || !net.ParseIP(host).IsLoopback()) {
-				return fmt.Errorf("SSH 直连需要 ssh://别名或已授权的本地回环转发端口")
+			if !alias {
+				return fmt.Errorf("SSH 直连地址应为 ssh://别名")
 			}
 		} else if err != nil || e != nil || n == 0 || host == "" || strings.ContainsAny(host, "/?#@ \t\r\n") {
 			return fmt.Errorf("直连地址应为 host:port，中转入口请使用 --relay")

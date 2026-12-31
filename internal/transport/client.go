@@ -58,7 +58,7 @@ func NewClient(k *identity.Key, pin string, r config.Route) (*Client, error) {
 				defer cancel()
 				return ep.connect(ctx)
 			}
-			if _, ok := config.SSHAlias(r.Address); r.Kind == "ssh" && ok {
+			if r.Kind == "ssh" {
 				return sshService(ctx, r.Address, false)
 			}
 			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", r.Address)

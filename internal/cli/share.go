@@ -14,6 +14,7 @@ import (
 
 	"remoteagent/internal/config"
 	"remoteagent/internal/identity"
+	p "remoteagent/internal/protocol"
 )
 
 // Sharing is a visible session owned by the operator at the target. It is
@@ -55,8 +56,8 @@ func (s *sharing) prepare(cmd *cobra.Command) error {
 		if err := r.Validate(); err != nil {
 			return fmt.Errorf("%s: %w", r.Kind, err)
 		}
-		if len(os.Getenv(r.TokenEnv)) < 32 {
-			return fmt.Errorf("请先设置 %s 的目标端令牌 %s", r.Kind, r.TokenEnv)
+		if !p.ValidRelayToken(os.Getenv(r.TokenEnv)) {
+			return fmt.Errorf("请先设置 %s 的目标端令牌 %s，需要 32 到 4096 字节的有效 Bearer 令牌", r.Kind, r.TokenEnv)
 		}
 		s.routes = append(s.routes, r)
 	}

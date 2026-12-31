@@ -100,7 +100,7 @@ func (c *clientCLI) devices() *cobra.Command {
 }
 func routeFlags(cmd *cobra.Command, r *config.Route) {
 	cmd.Flags().StringVar(&r.Kind, "via", "lan", "lan、ssh、workers 或 webapi")
-	cmd.Flags().StringVar(&r.Address, "address", "", "优先直连的目标 host:port，SSH 可用已配置的 ssh://别名")
+	cmd.Flags().StringVar(&r.Address, "address", "", "优先直连的目标 host:port，SSH 使用已配置的 ssh://别名")
 	cmd.Flags().StringVar(&r.Relay, "relay", "", "双方可访问的中转 HTTPS 入口，SSH 用 ssh://别名")
 	cmd.Flags().StringVar(&r.TokenEnv, "token-env", "", "管理进程环境中的中转令牌变量名，需以 RA_ 开头")
 	cmd.MarkFlagsOneRequired("address", "relay")
@@ -109,7 +109,7 @@ func (c *clientCLI) routes() *cobra.Command {
 	cmd := &cobra.Command{Use: "route", Short: "配置和测试设备的连接通道"}
 	cmd.AddCommand(
 		c.simple("status <name>", "验证当前策略允许的通道并显示延迟", "route-status", 1),
-		c.simple("lock <name> <kind>", "仅连接指定通道", "route-lock", 2),
+		c.simple("lock <name> <kind>", "仅连接指定通道，保留该通道的直连优先和中转切换", "route-lock", 2),
 		c.simple("auto <name>", "恢复自动选路", "route-auto", 1),
 		c.simple("remove <name> <kind>", "删除备用通道", "route-remove", 2),
 	)
