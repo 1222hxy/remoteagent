@@ -15,27 +15,35 @@
 
 ## 一行安装并运行目标端
 
-在目标机上用普通账户打开空目录，复制对应的一行。默认从 `ra.cocoseek.xyz` 下载，无需直接访问 GitHub，也无需 Go 或管理员权限。
-
-Windows 使用 PowerShell 自带的下载和 ZIP 解压功能，CMD 会调用 Windows PowerShell。无需 `curl.exe` 或 `tar.exe`。Linux 需要 `tar` 和 gzip，下载先用 `curl`，缺少它或下载失败时自动改用 `wget`。
-
-**Windows x64 · CMD**
-
-```bat
-powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; Invoke-WebRequest https://ra.cocoseek.xyz/dl/win.zip -UseBasicParsing -OutFile ra-host.zip; Import-Module $PSHOME\Modules\Microsoft.PowerShell.Archive; Expand-Archive ra-host.zip ra-bin; .\ra-bin\ra-host.exe serve"
-```
+在目标机上用普通账户打开一个空目录，复制对应的一行。命令会下载并执行安装脚本，可先查看 [Windows 脚本](workers/downloads/install.ps1) 或 [Linux 脚本](workers/downloads/install.sh)。
 
 **Windows x64 · PowerShell 5.1 或 7（pwsh）**
 
 ```powershell
-& { $ErrorActionPreference='Stop'; Invoke-WebRequest https://ra.cocoseek.xyz/dl/win.zip -UseBasicParsing -OutFile ra-host.zip; Import-Module $PSHOME\Modules\Microsoft.PowerShell.Archive; Expand-Archive ra-host.zip ra-bin; .\ra-bin\ra-host.exe serve }
+Invoke-RestMethod https://ra.cocoseek.xyz/dl/ps | Invoke-Expression
 ```
 
-**Linux x86_64 · sh / Bash**
+**Windows x64 · CMD**
+
+```bat
+powershell.exe -Command "Invoke-RestMethod https://ra.cocoseek.xyz/dl/ps | Invoke-Expression"
+```
+
+**Linux x86_64 · 使用 curl**
 
 ```sh
-(u=https://ra.cocoseek.xyz/dl/linux; command -v curl >/dev/null && curl -fLo ra-host.tgz "$u" || wget -O ra-host.tgz "$u") && tar -xzf ra-host.tgz && ./ra-bin/ra-host serve
+curl -fsS https://ra.cocoseek.xyz/dl/sh | sh
 ```
+
+**Linux x86_64 · 没有 curl 时使用 wget**
+
+```sh
+wget -O- https://ra.cocoseek.xyz/dl/sh | sh
+```
+
+程序安装到当前目录的 `ra-bin`，随即在前台运行，仅监听 `127.0.0.1:8942`。按 Ctrl+C 停止。不会自动配对或设置开机自启，也不会覆盖已有的 `ra-bin`。再次启动时，进入 `ra-bin` 并运行 `.\ra-host.exe serve` 或 `./ra-host serve`。
+
+Windows 无需 curl 或 tar。Linux 需要 tar、gzip 和上述任一下载工具。脚本优先从 `ra.cocoseek.xyz` 下载安装包，下载失败时会尝试 GitHub Releases。
 
 <details>
 <summary>备用安装命令 · 直接从 GitHub Releases 下载</summary>
@@ -59,8 +67,6 @@ powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; Invoke-WebReq
 ```
 
 </details>
-
-命令下载 `ra-host.zip`（Windows）或 `ra-host.tgz`（Linux），解压到当前目录下的 `ra-bin`，随后在前台启动。首次运行默认监听 `127.0.0.1:8942`，不自动配对，不设置开机自启。按 Ctrl+C 停止。下次进入 `ra-bin`，运行 `.\ra-host.exe serve` 或 `./ra-host serve` 即可。
 
 不能使用命令行下载时，可用浏览器下载 [Windows ZIP](https://ra.cocoseek.xyz/dl/win.zip) 或 [Linux TGZ](https://ra.cocoseek.xyz/dl/linux)，复制到目标机后解压，在程序所在目录启动。
 
