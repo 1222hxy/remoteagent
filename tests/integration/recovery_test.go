@@ -108,7 +108,11 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 	var joins atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-RA-Role") == "controller" && r.Header.Get("X-RA-Action") == "open" {
-			joins.Add(1)
+			// Reproduce a controller arriving just before the waiting host.
+			if joins.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 		}
 		handler.ServeHTTP(w, r)
 	}))
@@ -172,8 +176,8 @@ func TestPairedTaskSurvivesRouteChange(t *testing.T) {
 			break
 		}
 	}
-	if joins.Load() != 1 {
-		t.Fatal("expected a single reused relay connection")
+	if joins.Load() != 2 {
+		t.Fatal("expected one unmatched handshake and a single reused relay connection")
 	}
 	restored, e := net.Listen("tcp", a.Address)
 	if e != nil {

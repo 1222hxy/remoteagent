@@ -26,6 +26,7 @@ type endpoint struct {
 }
 
 var errWaiting = errors.New("尚无主控接入")
+var errNoOffer = errors.New("中转暂无匹配的在线设备或容量不足")
 var errCredentials = errors.New("中转拒绝此角色凭据")
 var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 
@@ -34,7 +35,7 @@ func relayError(status int) error {
 	case 401, 403:
 		return errCredentials
 	case 503:
-		return errors.New("中转暂无匹配的在线设备或容量不足")
+		return errNoOffer
 	default:
 		return fmt.Errorf("中转返回 HTTP %d", status)
 	}
@@ -87,6 +88,25 @@ func (ep *endpoint) closeIdle() {
 }
 
 func (ep *endpoint) connect(ctx context.Context) (net.Conn, error) {
+	// A controller can arrive just before the host's first offer, or while
+	// the host is replacing an offer consumed by a concurrent probe. Only
+	// retry an explicitly unmatched handshake, never application data.
+	c, err := ep.open(ctx)
+	for _, delay := range [...]time.Duration{80 * time.Millisecond, 240 * time.Millisecond, 720 * time.Millisecond} {
+		if ep.host || !errors.Is(err, errNoOffer) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		c, err = ep.open(ctx)
+	}
+	return c, err
+}
+
+func (ep *endpoint) open(ctx context.Context) (net.Conn, error) {
 	if !ep.workers {
 		return ep.dialHTTP(ctx)
 	}
