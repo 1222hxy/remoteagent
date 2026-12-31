@@ -32,7 +32,7 @@ func (c *clientCLI) work(persistent bool) *cobra.Command {
 		c.operation("resize", "resize", "调整交互终端尺寸"),
 		c.operation("eof", "eof", "关闭普通管道的输入"),
 		c.operation("input", "input", "追加输入，不默认发送回车"),
-		c.logs(persistent), c.attach(),
+		c.logs(persistent), c.attach(persistent),
 	)
 	return group
 }
@@ -61,14 +61,16 @@ func (c *clientCLI) start(action string) *cobra.Command {
 			q.Op = "open"
 		}
 		q.TimeoutMS = timeout.Milliseconds()
+		// Make EOF part of the initial request, even if the receipt is lost.
+		q.CloseStdin = action == "run" && !q.PTY
 		q.Args = args[1:]
 		dev := args[0]
 		res := c.remote(cmd.Context(), dev, q)
 		if res.Error != nil {
 			return c.Print(res)
 		}
-		if res.Status == nil {
-			return errors.New("目标端没有返回任务信息")
+		if res.Status == nil || !p.ValidID(res.ID()) {
+			return c.Print(p.Uncertain(res.RequestID))
 		}
 		if action != "run" || res.State == "start_failed" {
 			if e := c.Print(res); e != nil {
@@ -84,15 +86,7 @@ func (c *clientCLI) start(action string) *cobra.Command {
 				return e
 			}
 		}
-		if !q.PTY && !res.Done() {
-			// A synchronous noninteractive command should see EOF, not an open
-			// pipe forever. "task start" keeps stdin available across invocations.
-			eof := c.remote(cmd.Context(), dev, p.Request{Op: "eof", ID: res.ID()})
-			if eof.Error != nil && eof.Error.Code != p.Conflict && eof.Error.Code != p.Failure {
-				return c.Print(eof)
-			}
-		}
-		return c.stream(cmd.Context(), dev, res.ID(), 0, true, true, res.RequestID)
+		return c.stream(cmd.Context(), dev, res.ID(), 0, true, false, &res)
 	}}
 	cmd.Flags().StringVar(&q.Dir, "dir", "", "目标机工作目录")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "运行超时时间，如 10m，0 为不限制")
@@ -133,6 +127,15 @@ func (c *clientCLI) operation(action, op, desc string) *cobra.Command {
 				status := c.remote(cmd.Context(), args[0], p.Request{Op: "status", ID: q.ID})
 				if status.Error != nil {
 					return c.Print(status)
+				}
+				if status.Status == nil || status.ID() != q.ID {
+					return c.Print(p.Fail(p.Failure, "未能核对输入目标，未发送输入"))
+				}
+				if q.Seq == 0 {
+					q.Seq = status.LastInput + 1
+					if q.Seq == 0 {
+						return c.Print(p.Fail(p.Conflict, "输入序号已耗尽"))
+					}
 				}
 				if status.PTY {
 					q.Input = append(q.Input, '\r')
@@ -176,7 +179,7 @@ func (c *clientCLI) logs(persistent bool) *cobra.Command {
 		if follow && c.JSON {
 			return errors.New("持续跟随请使用 --jsonl 或默认文本格式")
 		}
-		return c.stream(cmd.Context(), args[0], args[1], offset, follow, false, "")
+		return c.stream(cmd.Context(), args[0], args[1], offset, follow, persistent, nil)
 	}}
 	cmd.Flags().Int64Var(&offset, "offset", 0, "起始字节位置")
 	cmd.Flags().BoolVar(&resume, "resume", false, "从上次读取的位置继续")
@@ -200,33 +203,107 @@ func rawChunks(s *p.Status) error {
 	return nil
 }
 
+// Retry only a read of the same ID and byte position. The manager is
+// responsible for route selection and authenticating every new connection.
+func (c *clientCLI) retryRead(ctx context.Context, dev string, q p.Request, onRetry func()) p.Response {
+	if q.Op != "read" && q.Op != "status" {
+		return p.Fail(p.Invalid, "仅允许重试只读请求")
+	}
+	budget, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	delay := 250 * time.Millisecond
+	res := p.Fail(p.Unreachable, "已停止读取")
+	for budget.Err() == nil {
+		attempt, stop := context.WithTimeout(budget, 10*time.Second)
+		res = c.remote(attempt, dev, q)
+		stop()
+		if res.Error == nil || res.Error.Code != p.Unreachable || budget.Err() != nil {
+			return res
+		}
+		if onRetry != nil {
+			onRetry()
+			onRetry = nil
+		}
+		select {
+		case <-budget.Done():
+		case <-time.After(delay):
+			delay = min(2*time.Second, delay*2)
+		}
+	}
+	return res
+}
+
+// Advance only across the bytes in the reply or an explicit cache gap.
+func validRead(s *p.Status, id string, offset int64) bool {
+	if s == nil || s.ID() != id || s.State == "" || s.NextOffset < s.FirstOffset || s.NextOffset > s.EndOffset {
+		return false
+	}
+	start := s.NextOffset
+	for _, chunk := range s.Chunks {
+		start -= int64(len(chunk.Data))
+	}
+	if start < s.FirstOffset || (start == s.NextOffset && start < s.EndOffset) {
+		return false
+	}
+	if s.Gap {
+		return start == s.FirstOffset && offset < start
+	}
+	return offset < 0 || offset == start
+}
+
+func resumeHint(dev, id string, offset int64, persistent bool) string {
+	action := "task logs"
+	if persistent {
+		action = "session read"
+	}
+	return fmt.Sprintf("续读请用 ractl %s %q %q --offset %d --follow", action, dev, id, max(offset, 0))
+}
+
 // A single JSON response stays bounded even when a command is very verbose.
 // For a full continuous stream use --jsonl.
-func (c *clientCLI) stream(ctx context.Context, dev, id string, offset int64, follow, run bool, request string) error {
+func (c *clientCLI) stream(ctx context.Context, dev, id string, offset int64, follow, persistent bool, started *p.Response) error {
 	var collected []p.Chunk
 	var total int
 	var gap bool
+	var first, end int64
 	for {
-		if ctx.Err() != nil {
-			return exitStatus(130)
-		}
 		q := p.Request{Op: "read", ID: id, Offset: offset}
+		var result p.Response
 		if follow {
 			q.WaitMS = 1000
+			result = c.retryRead(ctx, dev, q, func() {
+				fmt.Fprintf(os.Stderr, "[连接中断，正在尝试续读 %q，最多等待 30 秒]\n", id)
+			})
+		} else {
+			result = c.remote(ctx, dev, q)
 		}
-		result := c.remote(ctx, dev, q)
-		if ctx.Err() != nil {
-			return exitStatus(130)
+		interrupted := ctx.Err() != nil
+		if interrupted {
+			result = p.Fail(p.Failure, "已停止本地读取，未发送远端终止请求")
+		} else if result.Error == nil && !validRead(result.Status, id, offset) {
+			result = p.Fail(p.Failure, "无法核对目标任务或读取位置")
+		}
+		if started != nil {
+			result.RequestID = started.RequestID
 		}
 		if result.Error != nil {
-			return c.Print(result)
+			result.Device = dev
+			result.Error.Hint = resumeHint(dev, id, offset, persistent) + "。" + result.Error.Hint
+			if c.JSON || c.JSONL {
+				result.Status = &p.Status{NextOffset: max(offset, 0), FirstOffset: first, EndOffset: end, Chunks: collected, Gap: gap}
+				if persistent {
+					result.SessionID = id
+				} else {
+					result.TaskID = id
+				}
+			}
+			err := c.Print(result)
+			if interrupted {
+				return exitStatus(130)
+			}
+			return err
 		}
-		if result.Status == nil {
-			return errors.New("缺少状态")
-		}
-		if request != "" {
-			result.RequestID = request
-		}
+		first, end = result.FirstOffset, result.EndOffset
 		offset = result.NextOffset
 		complete := offset >= result.EndOffset && (!follow || result.Done())
 		switch {
@@ -257,11 +334,11 @@ func (c *clientCLI) stream(ctx context.Context, dev, id string, offset int64, fo
 			}
 		default:
 			if err := rawChunks(result.Status); err != nil {
-				return err
+				return fmt.Errorf("%w。%s", err, resumeHint(dev, id, q.Offset, persistent))
 			}
 		}
 		if complete {
-			if run && (result.ExitCode == nil || *result.ExitCode != 0) {
+			if started != nil && (result.ExitCode == nil || *result.ExitCode != 0) {
 				if !c.JSON && !c.JSONL {
 					fmt.Fprint(os.Stderr, "远程任务 "+id+" "+result.State)
 					if result.ExitCode != nil {
