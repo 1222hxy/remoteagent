@@ -85,7 +85,10 @@ func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response 
 	}
 	if q.Op == "probe" {
 		name, _ := os.Hostname()
-		return p.OK(map[string]string{"id": h.Key.ID, "hostname": name, "os": runtime.GOOS, "arch": runtime.GOARCH})
+		return p.OK(map[string]any{
+			"id": h.Key.ID, "hostname": name, "os": runtime.GOOS, "arch": runtime.GOARCH,
+			"active_task": h.jobs.HasActiveTask(peer),
+		})
 	}
 	if !q.Mutating() && q.Op != "lookup" {
 		return h.jobs.Do(ctx, peer, q)

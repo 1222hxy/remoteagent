@@ -90,6 +90,7 @@ func (c *clientCLI) send(ctx context.Context, q control.Command) p.Response {
 	if e != nil {
 		return p.Fail(p.Unreachable, "连接本地管理进程失败：%v", e)
 	}
+	q.Config = c.file
 	v, e := control.Send(ctx, conn, q)
 	if e != nil {
 		if q.Action == "remote" && q.Call.Mutating() {

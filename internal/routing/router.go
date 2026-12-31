@@ -178,12 +178,31 @@ func (r *Router) choose(ctx context.Context, failed *transport.Client) (*transpo
 	}
 	return r.probe(ctx, false, failed)
 }
+
+// A connected socket can stop delivering bytes without closing. Leave time
+// for another route and a receipt lookup within a single CLI invocation.
+func (r *Router) exchange(ctx context.Context, c *transport.Client, q p.Request) (p.Response, error) {
+	wait := max(5*time.Second, 2*r.timeout)
+	switch q.Op {
+	case "probe":
+		wait = r.timeout
+	case "read":
+		wait += time.Duration(min(max(q.WaitMS, 0), 5000)) * time.Millisecond
+	case "tools":
+		// Some system tools wait for a package manager or operating system.
+		wait = 150 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	return c.Call(ctx, q)
+}
+
 func (r *Router) Call(ctx context.Context, q p.Request) p.Response {
 	c, f := r.choose(ctx, nil)
 	if f != nil {
 		return p.Response{Version: p.Version, Error: f}
 	}
-	result, e := c.Call(ctx, q)
+	result, e := r.exchange(ctx, c, q)
 	if e == nil {
 		return result
 	}
@@ -195,7 +214,7 @@ func (r *Router) Call(ctx context.Context, q p.Request) p.Response {
 			return p.Uncertain(q.RequestID)
 		}
 		lookup := p.Request{Op: "lookup", RequestID: q.RequestID}
-		v, e := next.Call(ctx, lookup)
+		v, e := r.exchange(ctx, next, lookup)
 		if e != nil {
 			return p.Uncertain(q.RequestID)
 		}
@@ -204,7 +223,7 @@ func (r *Router) Call(ctx context.Context, q p.Request) p.Response {
 	if f != nil {
 		return p.Response{Version: p.Version, Error: f}
 	}
-	result, e = next.Call(ctx, q)
+	result, e = r.exchange(ctx, next, q)
 	if e != nil {
 		return p.Fail(p.Unreachable, "备用连接也已中断")
 	}

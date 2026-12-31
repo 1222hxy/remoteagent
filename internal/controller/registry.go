@@ -26,6 +26,10 @@ import (
 type device struct {
 	cfg    config.Device
 	router *routing.Router
+	// Probe state is guarded by Manager.mu.
+	nextProbe time.Time
+	probing   bool
+	backoff   time.Duration
 }
 type Manager struct {
 	key            *identity.Key
@@ -33,6 +37,7 @@ type Manager struct {
 	dir            string
 	cfgFile        string
 	mu             sync.Mutex
+	adding         sync.Mutex
 	devices        map[string]*device
 	history        journal
 	discovered     []discovery.Candidate
@@ -63,7 +68,7 @@ func New(dir, file string, cfg config.Controller, cancel context.CancelFunc) (*M
 		if e != nil {
 			return nil, e
 		}
-		m.devices[d.Name] = &device{d, router}
+		m.devices[d.Name] = &device{cfg: d, router: router}
 	}
 	if e := m.history.open(dir); e != nil {
 		return nil, e
@@ -131,10 +136,15 @@ func (m *Manager) add(ctx context.Context, q control.Command) p.Response {
 		d.Pin = fp
 		code = secret
 	}
+	// Serialize new aliases without blocking a running terminal while a
+	// different device is offline. Other registry changes never add a pin.
+	m.adding.Lock()
+	defer m.adding.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if e := m.available(d); e != nil {
-		return p.Fail(p.Invalid, "%v", e)
+	err := m.available(d)
+	m.mu.Unlock()
+	if err != nil {
+		return p.Fail(p.Invalid, "%v", err)
 	}
 	router, e := routing.New(m.cfg, d, m.key)
 	if e != nil {
@@ -157,7 +167,9 @@ func (m *Manager) add(ctx context.Context, q control.Command) p.Response {
 			return res
 		}
 	}
-	if e := m.update(d.Name, &device{d, router}); e != nil {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.update(d.Name, &device{cfg: d, router: router}); e != nil {
 		return p.Fail(p.Failure, "保存失败，请先在目标机核对授权：%v", e)
 	}
 	return p.OK(d)
@@ -189,7 +201,7 @@ func (m *Manager) modify(q control.Command) p.Response {
 	if err != nil {
 		return p.Fail(p.Invalid, "%v", err)
 	}
-	if err = m.update(d.Name, &device{d, r}); err != nil {
+	if err = m.update(d.Name, &device{cfg: d, router: r}); err != nil {
 		return p.Fail(p.Failure, "%v", err)
 	}
 	return p.OK(d)
@@ -221,6 +233,9 @@ func (m *Manager) scan(ctx context.Context) <-chan struct{} {
 }
 
 func (m *Manager) Handle(ctx context.Context, q control.Command) p.Response {
+	if q.Config != "" && q.Config != m.cfgFile {
+		return p.Fail(p.Conflict, "正在使用另一份主控配置，请先用 manager stop 停止原进程，或指定不同的 --home")
+	}
 	m.mu.Lock()
 	m.calls++
 	item := m.devices[q.Device]
@@ -303,21 +318,24 @@ func (m *Manager) call(ctx context.Context, item *device, q p.Request) p.Respons
 		if !p.ValidID(q.RequestID) {
 			return p.Fail(p.Invalid, "请求编号需要 32 位十六进制字符串")
 		}
-		if err := m.history.begin(item.cfg, q); err != nil {
-			return p.Fail(p.Failure, "未提交：%v", err)
-		}
 	}
 	// New input always refers to one particular previous sequence number. CLI
 	// requests that already supplied an explicit sequence never get renumbered.
 	if (q.Op == "input" || q.Op == "eof" || q.Op == "resize" || q.Op == "interrupt") && q.Seq == 0 {
 		s := item.router.Call(ctx, p.Request{Op: "status", ID: q.ID})
 		if s.Error != nil {
+			s.Device = item.cfg.Name
 			return s
 		}
 		if s.Status == nil {
 			return p.Fail(p.Failure, "缺少会话信息")
 		}
 		q.Seq = s.LastInput + 1
+	}
+	if q.Mutating() {
+		if err := m.history.begin(item.cfg, q); err != nil {
+			return p.Fail(p.Failure, "未提交：%v", err)
+		}
 	}
 	res := item.router.Call(ctx, q)
 	res.Device = item.cfg.Name

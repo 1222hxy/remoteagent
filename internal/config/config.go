@@ -106,11 +106,11 @@ func LoadController(dir, custom string) (Controller, error) {
 	if c.Version != 1 || !slices.Contains([]string{"on_demand", "resident"}, c.Manager.Mode) {
 		return c, fmt.Errorf("controller 配置版本或 manager.mode 无效")
 	}
-	if _, e := duration(c.Manager.Idle, 24*time.Hour); e != nil {
-		return c, e
+	if d, e := duration(c.Manager.Idle, 24*time.Hour); e != nil || d < time.Second {
+		return c, fmt.Errorf("manager.idle_timeout 应在 1s 到 24h 之间")
 	}
-	if _, e := duration(c.Routing.Timeout, time.Minute); e != nil {
-		return c, e
+	if d, e := duration(c.Routing.Timeout, time.Minute); e != nil || d < 100*time.Millisecond {
+		return c, fmt.Errorf("routing.probe_timeout 应在 100ms 到 1m 之间")
 	}
 	if c.Routing.Mode != "auto" && !slices.Contains(Kinds, c.Routing.Mode) {
 		return c, fmt.Errorf("routing.mode 无效")

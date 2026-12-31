@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -38,9 +39,8 @@ func (m *Manager) maintain(ctx context.Context) {
 		m.scan(ctx)
 	}
 	idle, _ := time.ParseDuration(m.cfg.Manager.Idle)
-	ticker := time.NewTicker(min(idle, time.Second))
+	ticker := time.NewTicker(min(idle/4, time.Second))
 	defer ticker.Stop()
-	var next time.Time
 	for {
 		now := time.Now()
 		m.mu.Lock()
@@ -50,17 +50,10 @@ func (m *Manager) maintain(ctx context.Context) {
 			m.shutdown()
 			return
 		}
-		if !now.Before(next) {
-			next = now.Add(30 * time.Second)
-			for _, item := range m.devices {
-				go func() {
-					// Lightweight authenticated reachability only. Never call a
-					// monitoring tool or launch a remote command in the background.
-					timeout, _ := time.ParseDuration(m.cfg.Routing.Timeout)
-					pulse, stop := context.WithTimeout(ctx, timeout+time.Second)
-					defer stop()
-					item.router.Call(pulse, p.Request{Op: "probe"})
-				}()
+		for _, item := range m.devices {
+			if !item.probing && !now.Before(item.nextProbe) {
+				item.probing = true
+				go m.pulse(ctx, item, min(idle/2, 30*time.Second))
 			}
 		}
 		m.mu.Unlock()
@@ -70,4 +63,34 @@ func (m *Manager) maintain(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// The authenticated heartbeat carries just an active-task bit for this
+// controller. No hardware or other management tools run on a schedule.
+func (m *Manager) pulse(ctx context.Context, item *device, interval time.Duration) {
+	timeout, _ := time.ParseDuration(m.cfg.Routing.Timeout)
+	ctx, stop := context.WithTimeout(ctx, timeout+time.Second)
+	defer stop()
+	res := item.router.Call(ctx, p.Request{Op: "probe"})
+	var info struct {
+		Active bool `json:"active_task"`
+	}
+	online := res.Error == nil && json.Unmarshal(res.Data, &info) == nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item.probing = false
+	if m.devices[item.cfg.Name] != item {
+		return
+	}
+	now := time.Now()
+	if online {
+		item.backoff = 0
+		if info.Active {
+			m.lastUsed = now
+		}
+	} else {
+		item.backoff = min(2*time.Minute, max(3*time.Second, 2*item.backoff))
+		interval = item.backoff
+	}
+	item.nextProbe = now.Add(interval)
 }

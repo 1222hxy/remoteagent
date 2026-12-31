@@ -23,6 +23,7 @@ import (
 
 type Command struct {
 	Role   string       `json:"role"`
+	Config string       `json:"config,omitempty"`
 	Action string       `json:"action"`
 	Device string       `json:"device,omitempty"`
 	Pin    string       `json:"pin,omitempty"`
