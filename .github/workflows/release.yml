@@ -1,0 +1,132 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the application version
+        id: version
+        run: |
+          version=$(sed -n 's/^const Current = "\(.*\)"$/\1/p' internal/version/version.go)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: workers/package-lock.json
+      - name: Check Go packages
+        run: |
+          go mod verify
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Package Windows, Linux and Worker sources
+        run: |
+          go run ./scripts/release.go -out dist
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+      - name: Exercise packaged Linux binaries
+        env:
+          RA_BIN_DIR: ${{ github.workspace }}/dist/linux-amd64
+        run: go test -tags smoke -count=1 -run 'TestCLI|TestUnifiedCLI' -timeout 90s ./tests/integration
+      - name: Test the Worker against the local host
+        working-directory: workers
+        env:
+          RA_MCP_TEST_HOST: ${{ github.workspace }}/dist/linux-amd64/ra-host
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: |
+            dist/*.zip
+            dist/*.tgz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -count=1 ./...
+      - run: go build -o ./bin/ ./cmd/...
+      - run: go test -tags smoke -count=1 -run 'TestCLI|TestUnifiedCLI' -timeout 90s ./tests/integration
+
+  release:
+    needs: [build, windows]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: publish-stable
+    permissions:
+      contents: write
+    env:
+      TAG: v${{ needs.build.outputs.version }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Skip previously published versions and stale builds
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if [[ "$head" != "$GITHUB_SHA" || "$TAG" == "$latest" || "$(printf '%s\n' "$TAG" "$latest" | sort -V | tail -1)" != "$TAG" ]]; then
+            echo "Skipping $TAG at $GITHUB_SHA (main: $head, latest: $latest)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")
+          if [[ -n "$existing" && "$existing" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $TAG already points to a different commit."
+            exit 1
+          fi
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.check.outputs.publish == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release-notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.check.outputs.publish == 'true'
+        with:
+          name: packages
+          path: dist
+      - name: Publish verified packages as the latest stable release
+        if: steps.check.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          notes=".github/release-notes/$TAG.md"
+          args=(--generate-notes)
+          if [[ -s "$notes" ]]; then args=(--notes-file "$notes"); fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest \
+            --title "RemoteAgent $TAG" "${args[@]}" dist/*.zip dist/*.tgz dist/SHA256SUMS

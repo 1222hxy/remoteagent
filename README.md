@@ -201,3 +201,9 @@ go test -tags smoke -count=1 -run 'TestCLI|TestUnifiedCLI' ./tests/integration
 ```
 
 `go run ./scripts/release.go -out dist/0.2.2` 生成 Windows 和 Linux AMD64 单文件版、CLI 兼容包、独立目标端安装包、Workers 源码包及 `SHA256SUMS`。只有开发或部署 Worker 时需要 Node.js，参见 [Workers 说明](workers/README.md)。
+
+## 自动构建与发布
+
+推送到 `main` 后，[GitHub Actions](https://github.com/1222hxy/remoteagent/actions/workflows/release.yml) 自动测试 Windows、Linux 和 Worker，并保留构建包 7 天。发布新版本时，在 [version.go](internal/version/version.go) 中递增 `Current`（例如 `0.2.3`），可同时添加 `.github/release-notes/v0.2.3.md` 作为发布说明。未提供说明时由 GitHub 自动生成。
+
+测试通过且版本高于最新正式版时，工作流会为当前 `main` 提交创建标签，上传安装包及校验文件，并设为 Latest。相同或更低的版本只构建。可在 Actions 页面选择 `main` 手动重跑。发布源码包不会部署 Cloudflare Worker。
