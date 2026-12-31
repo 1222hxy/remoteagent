@@ -1,0 +1,149 @@
+// Package host is the device-side boundary. No transport can directly start
+// a process, choose the execution account or confer authorization.
+package host
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"os"
+	"runtime"
+	"sync"
+	"time"
+
+	"remoteagent/internal/identity"
+	p "remoteagent/internal/protocol"
+	"remoteagent/internal/session"
+	"remoteagent/internal/tools"
+)
+
+type receipt struct {
+	digest   [32]byte
+	at       time.Time
+	ready    chan struct{}
+	response p.Response
+}
+type Engine struct {
+	Key      *identity.Key
+	Grants   *identity.Grants
+	jobs     *session.Manager
+	limits   session.Limits
+	mu       sync.Mutex
+	receipts map[string]*receipt
+	// Active calls can be cut off locally without stopping another peer.
+	peers map[string]map[*connection]bool
+}
+
+func New(k *identity.Key, g *identity.Grants, limits session.Limits) *Engine {
+	return &Engine{Key: k, Grants: g, jobs: session.New(limits), limits: limits, receipts: make(map[string]*receipt), peers: make(map[string]map[*connection]bool)}
+}
+func (h *Engine) Close() { h.jobs.Close() }
+func (h *Engine) Collect(ctx context.Context) {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			h.jobs.Reap(now)
+			h.mu.Lock()
+			for id, r := range h.receipts {
+				if !r.at.IsZero() && now.Sub(r.at) >= h.limits.Retain {
+					delete(h.receipts, id)
+				}
+			}
+			h.mu.Unlock()
+		}
+	}
+}
+
+func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response {
+	if q.Version != p.Version {
+		return p.Fail(p.Unsupported, "协议版本不匹配")
+	}
+	if q.Op == "pair" {
+		if err := h.Grants.Pair(peer, q.Code); err != nil {
+			return p.Fail(p.Denied, "配对码无效、已使用或过期")
+		}
+		return p.OK(map[string]string{"paired": peer})
+	}
+	if !h.Grants.Contains(peer) {
+		return p.Fail(p.Denied, "设备尚未配对或授权已撤销")
+	}
+	if q.Op == "probe" {
+		name, _ := os.Hostname()
+		return p.OK(map[string]string{"id": h.Key.ID, "hostname": name, "os": runtime.GOOS, "arch": runtime.GOARCH})
+	}
+	if !q.Mutating() && q.Op != "lookup" {
+		return h.jobs.Do(ctx, peer, q)
+	}
+	if !p.ValidID(q.RequestID) {
+		return p.Fail(p.Invalid, "需要有效的 request_id")
+	}
+	// One receipt per authenticated principal and logical request, across all routes.
+	key := peer + ":" + q.RequestID
+	raw, _ := json.Marshal(q)
+	digest := sha256.Sum256(raw)
+	h.mu.Lock()
+	existing := h.receipts[key]
+	if existing != nil {
+		h.mu.Unlock()
+		if q.Op != "lookup" && existing.digest != digest {
+			return p.Fail(p.Conflict, "请求编号已用于不同的操作")
+		}
+		select {
+		case <-ctx.Done():
+			return p.Uncertain(q.RequestID)
+		case <-time.After(2 * time.Second):
+			return p.Fail(p.Busy, "原请求处理中，请按请求编号稍后查询")
+		case <-existing.ready:
+			return existing.response
+		}
+	}
+	if q.Op == "lookup" {
+		h.mu.Unlock()
+		return p.Uncertain(q.RequestID)
+	}
+	if len(h.receipts) >= 16384 {
+		h.mu.Unlock()
+		return p.Fail(p.Busy, "请求记录已满，请等旧记录过期")
+	}
+	r := &receipt{digest: digest, ready: make(chan struct{})}
+	h.receipts[key] = r
+	h.mu.Unlock()
+
+	var res p.Response
+	if ctx.Err() != nil || !h.Grants.Contains(peer) {
+		res = p.Fail(p.Denied, "连接已关闭或授权已撤销")
+	} else if q.Op == "tools" {
+		res = runTools(ctx, q)
+	} else {
+		res = h.jobs.Do(ctx, peer, q)
+	}
+	// Never memoize large outputs from ordinary read-only tools.
+	saved := res
+	if len(saved.Data) > 4096 {
+		saved = p.OK(map[string]bool{"completed": true, "query_again_for_data": true})
+	}
+	h.mu.Lock()
+	r.response = saved
+	r.at = time.Now()
+	close(r.ready)
+	h.mu.Unlock()
+	return res
+}
+
+func runTools(ctx context.Context, q p.Request) p.Response {
+	payload, err := tools.Run(ctx, tools.Request{Name: q.Name, Action: q.Action, Args: q.Args, Confirm: q.Confirm})
+	switch {
+	case errors.Is(err, tools.ErrConfirmationRequired):
+		return p.Fail(p.Confirmation, "%s", err)
+	case errors.Is(err, tools.ErrUnsupported):
+		return p.Fail(p.Unsupported, "%s", err)
+	case err != nil:
+		return p.Fail(p.Failure, "%s", err)
+	}
+	return p.OK(payload)
+}

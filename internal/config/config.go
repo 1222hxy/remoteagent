@@ -1,0 +1,220 @@
+// Package config implements strict, versioned user settings. Credentials live
+// in private state or the environment, not in either configuration file.
+package config
+
+import (
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"remoteagent/internal/identity"
+	"remoteagent/internal/localipc"
+	"remoteagent/internal/session"
+	"remoteagent/internal/store"
+)
+
+type Host struct {
+	Version      int    `json:"version"`
+	Listen       string `json:"listen"`
+	Advertise    bool   `json:"advertise"`
+	BridgeListen string `json:"bridge_listen,omitempty"`
+	Sessions     struct {
+		Buffer int    `json:"output_buffer_bytes"`
+		Idle   string `json:"detached_idle_timeout"`
+		Retain string `json:"finished_retention"`
+		Max    int    `json:"max_jobs"`
+	} `json:"sessions"`
+}
+type Controller struct {
+	Version int `json:"version"`
+	Manager struct {
+		Mode string `json:"mode"`
+		Idle string `json:"idle_timeout"`
+	} `json:"manager"`
+	Discovery struct {
+		Enabled bool `json:"enabled"`
+	} `json:"discovery"`
+	Routing struct {
+		Mode     string   `json:"mode"`
+		Priority []string `json:"priority"`
+		Timeout  string   `json:"probe_timeout"`
+	} `json:"routing"`
+}
+
+var Kinds = []string{"lan", "ssh", "workers", "webapi"}
+
+func DefaultController() Controller {
+	c := Controller{Version: 1}
+	c.Manager.Mode = "on_demand"
+	c.Manager.Idle = "10m"
+	c.Discovery.Enabled = true
+	c.Routing.Mode = "auto"
+	c.Routing.Priority = slices.Clone(Kinds)
+	c.Routing.Timeout = "3s"
+	return c
+}
+func DefaultHost() Host {
+	h := Host{Version: 1, Listen: "127.0.0.1:8942"}
+	l := session.Defaults()
+	h.Sessions.Buffer = l.Buffer
+	h.Sessions.Max = l.MaxJobs
+	h.Sessions.Idle = l.Idle.String()
+	h.Sessions.Retain = l.Retain.String()
+	return h
+}
+func Directory(explicit, role string) (string, error) {
+	dir := explicit
+	if dir == "" {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(base, "remoteagent", role)
+	}
+	dir, e := filepath.Abs(dir)
+	if e != nil {
+		return "", e
+	}
+	if err := localipc.SecureDir(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+func load(dir, custom, name string, c any) error {
+	path := custom
+	if path == "" {
+		path = filepath.Join(dir, name)
+	}
+	err := store.Load(path, c)
+	if custom == "" && os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+func LoadController(dir, custom string) (Controller, error) {
+	c := DefaultController()
+	if err := load(dir, custom, "controller.json", &c); err != nil {
+		return c, err
+	}
+	if c.Version != 1 || !slices.Contains([]string{"on_demand", "resident"}, c.Manager.Mode) {
+		return c, fmt.Errorf("controller 配置版本或 manager.mode 无效")
+	}
+	if _, e := duration(c.Manager.Idle, 24*time.Hour); e != nil {
+		return c, e
+	}
+	if _, e := duration(c.Routing.Timeout, time.Minute); e != nil {
+		return c, e
+	}
+	if c.Routing.Mode != "auto" && !slices.Contains(Kinds, c.Routing.Mode) {
+		return c, fmt.Errorf("routing.mode 无效")
+	}
+	if len(c.Routing.Priority) == 0 {
+		return c, fmt.Errorf("routing.priority 不能为空")
+	}
+	for i, k := range c.Routing.Priority {
+		if !slices.Contains(Kinds, k) || slices.Contains(c.Routing.Priority[:i], k) {
+			return c, fmt.Errorf("无效或重复的通道 %q", k)
+		}
+	}
+	return c, nil
+}
+func LoadHost(dir, custom string) (Host, error) {
+	h := DefaultHost()
+	if err := load(dir, custom, "host.json", &h); err != nil {
+		return h, err
+	}
+	_, err := h.Limits()
+	return h, err
+}
+func duration(s string, maximum time.Duration) (time.Duration, error) {
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 || d > maximum {
+		return 0, fmt.Errorf("无效时长 %q，最大允许 %s", s, maximum)
+	}
+	return d, nil
+}
+func (h Host) Limits() (session.Limits, error) {
+	l := session.Limits{Buffer: h.Sessions.Buffer, MaxJobs: h.Sessions.Max}
+	if h.Version != 1 || l.Buffer < 1024 || l.Buffer > 64<<20 || l.MaxJobs < 1 || l.MaxJobs > 1024 {
+		return l, fmt.Errorf("host 版本、缓存大小或任务数无效")
+	}
+	if _, _, err := net.SplitHostPort(h.Listen); err != nil {
+		return l, fmt.Errorf("listen 需为 host:port")
+	}
+	var err error
+	if l.Idle, err = duration(h.Sessions.Idle, 7*24*time.Hour); err != nil {
+		return l, err
+	}
+	if l.Retain, err = duration(h.Sessions.Retain, 7*24*time.Hour); err != nil {
+		return l, err
+	}
+	return l, nil
+}
+
+// A user-managed SSH local forward is an endpoint. We never weaken the
+// user's SSH configuration or run a shell based on a discovered address.
+type Route struct {
+	Kind     string `json:"kind"`
+	Address  string `json:"address"`
+	TokenEnv string `json:"token_env,omitempty"`
+}
+type Device struct {
+	Name   string  `json:"name"`
+	Pin    string  `json:"fingerprint"`
+	Routes []Route `json:"routes"`
+	Mode   string  `json:"mode,omitempty"`
+}
+
+var nameRE = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
+var envRE = regexp.MustCompile("^RA_[A-Z0-9_]+$")
+
+func (r Route) Validate() error {
+	switch r.Kind {
+	case "lan", "ssh":
+		host, port, err := net.SplitHostPort(r.Address)
+		n, e := strconv.Atoi(port)
+		if err != nil || e != nil || n < 1 || n > 65535 || host == "" || strings.ContainsAny(host, "/?#@ \t\r\n") || r.TokenEnv != "" {
+			return fmt.Errorf("直连通道需要 host:port")
+		}
+		if r.Kind == "ssh" && !net.ParseIP(host).IsLoopback() {
+			return fmt.Errorf("SSH 通道须指向本机已授权的端口转发，如 127.0.0.1:10842")
+		}
+	case "webapi", "workers":
+		u, err := url.Parse(r.Address)
+		if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
+			return fmt.Errorf("中转地址应为 HTTPS 源站，HTTP 仅限回环测试")
+		}
+		if !envRE.MatchString(r.TokenEnv) {
+			return fmt.Errorf("请指定 RA_ 开头的中转令牌环境变量名")
+		}
+	default:
+		return fmt.Errorf("不支持的通道 %q", r.Kind)
+	}
+	return nil
+}
+func (d Device) Validate() error {
+	if !nameRE.MatchString(d.Name) || !identity.ValidID(d.Pin) || len(d.Routes) == 0 {
+		return fmt.Errorf("无效的设备别名、身份指纹或空通道")
+	}
+	seen := map[string]bool{"auto": true, "": true}
+	for _, r := range d.Routes {
+		if err := r.Validate(); err != nil {
+			return err
+		}
+		if seen[r.Kind] {
+			return fmt.Errorf("通道重复")
+		}
+		seen[r.Kind] = true
+	}
+	if !seen[d.Mode] {
+		return fmt.Errorf("此设备没有指定通道 %q", d.Mode)
+	}
+	return nil
+}
