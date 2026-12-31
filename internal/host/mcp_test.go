@@ -36,6 +36,31 @@ func mcpRequest(t *testing.T, h *Engine, control bool, id, tool, args string, wa
 	return r.Result
 }
 
+func TestAdminPwshRequestIsOnlyANotice(t *testing.T) {
+	h := New(nil, nil, session.Defaults())
+	defer h.Close()
+	const tool = "request_admin_pwsh"
+	const args = `{"command":"Get-Date\nGet-Location"}`
+	mcpRequest(t, h, false, p.NewID(), tool, args, p.Denied)
+	mcpRequest(t, h, true, p.NewID(), tool, args, p.Unsupported)
+	for _, invalid := range []string{`{}`, `{"command":" "}`, `{"command":"\u0000"}`, `{"command":"Get-Date","confirm":true}`} {
+		mcpRequest(t, h, true, p.NewID(), tool, invalid, p.Invalid)
+	}
+	read := h.WatchMCP()
+	if runtime.GOOS != "windows" {
+		mcpRequest(t, h, true, p.NewID(), tool, args, p.Unsupported)
+		return
+	}
+	resp := mcpRequest(t, h, true, p.NewID(), tool, args, "")
+	if !bytes.Contains(resp, []byte(`"executed":false`)) || !bytes.Contains(resp, []byte("UAC")) || bytes.Contains(resp, []byte("task_id")) {
+		t.Fatal(string(resp))
+	}
+	rows := read()
+	if len(rows) != 1 || rows[0].Detail != "Get-Date\nGet-Location" || rows[0].TaskID != "" || rows[0].Ended.IsZero() {
+		t.Fatal(rows)
+	}
+}
+
 func TestMCPControlAndArguments(t *testing.T) {
 	h := New(nil, nil, session.Defaults())
 	defer h.Close()

@@ -22,7 +22,7 @@ func (m *livePanel) duration(a host.Activity) time.Duration {
 
 func (m *livePanel) banner(w int) string {
 	var start time.Time
-	running, failed := 0, 0
+	running, failed, notices := 0, 0, 0
 	for _, a := range m.rows {
 		if a.Ended.IsZero() {
 			running++
@@ -31,13 +31,18 @@ func (m *livePanel) banner(w int) string {
 			}
 		} else if a.Failure != "" {
 			failed++
+		} else if a.Tool == "request_admin_pwsh" {
+			notices++
 		}
 	}
 	label := m.Text(" 实时活动", " Activity")
 	if running != 0 {
 		label += "   " + m.busy(start)
 	}
-	counts := fmt.Sprintf(m.Text("%d 运行中   %d 完成   %d 失败 ", "%d running   %d done   %d failed "), running, len(m.rows)-running-failed, failed)
+	counts := fmt.Sprintf(m.Text("%d 运行中   %d 完成   %d 失败 ", "%d running   %d done   %d failed "), running, len(m.rows)-running-failed-notices, failed)
+	if notices != 0 && w >= 72 {
+		counts = fmt.Sprintf(m.Text("%d 提示   ", "%d notices   "), notices) + counts
+	}
 	if w < 56 {
 		counts = fmt.Sprintf("%d / %d ", running, len(m.rows))
 	}

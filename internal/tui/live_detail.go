@@ -131,6 +131,12 @@ func (m *livePanel) detailLines(a host.Activity, w, limit int) []string {
 			add(tail)
 		}
 	default:
+		if a.Tool == "request_admin_pwsh" && a.Failure == "" && !a.Ended.IsZero() {
+			add(t("仅供核对 · 命令未执行", "Preview only - command not executed"))
+			add(m.adminHint(a))
+			add(liveText(strings.ReplaceAll(a.Detail, "\r\n", "\n")))
+			break
+		}
 		add(m.label(a) + "  /  " + name + "    " + stamp + "    " + took)
 		if a.RequestID != "" {
 			add(t("请求 ID  ", "Request ID  ") + a.RequestID)
@@ -229,6 +235,8 @@ func (m *livePanel) renderDetail(a host.Activity, w, limit int) []string {
 			color = liveMuted
 		case m.tab == tabError && a.Failure != "":
 			color = liveRed
+		case m.tab == tabOverview && a.Tool == "request_admin_pwsh" && i+offset < 2:
+			color = liveGold
 		case m.tab == tabInput || m.tab == tabOutput:
 			color = liveInfo
 		case m.tab == tabOverview && i+offset == 0:

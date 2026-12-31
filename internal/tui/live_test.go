@@ -13,6 +13,48 @@ import (
 	"remoteagent/internal/version"
 )
 
+func TestLocalAdminNotice(t *testing.T) {
+	now := time.Now()
+	rows := []host.Activity{{Seq: 1, Started: now, Ended: now, Tool: "request_admin_pwsh", Detail: "Get-Date\nGet-Location"}}
+	m := newLivePanel(Chinese, "pc", "https://example.org", func() []host.Activity { return rows }, func() (string, bool) { return "Online", true })
+	view := ansi.Strip(m.View())
+	for _, part := range []string{"未执行", "UAC", "按 A", "Get-Date", "Get-Location", "0 完成"} {
+		if !strings.Contains(view, part) {
+			t.Fatalf("missing %q: %s", part, view)
+		}
+	}
+	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")}
+	check := func(want bool) {
+		t.Helper()
+		// Inspect scheduling only. Do not open a real elevated console.
+		if _, cmd := m.Update(key); (cmd != nil) != want {
+			t.Fatal("unexpected UAC action")
+		}
+	}
+	key.Paste = true
+	check(false)
+	key.Paste = false
+	m.hide = true
+	check(false)
+	if strings.Contains(m.View(), "Get-Date") {
+		t.Fatal("hidden preview leaked")
+	}
+	m.hide = false
+	m.online = false
+	check(false)
+	m.online = true
+	m.now = now.Add(3 * time.Minute)
+	check(false)
+	m.now = now
+	check(true)
+	check(false)
+	m.Update(adminOpened{message: "已取消 UAC"})
+	check(false)
+	if !strings.Contains(m.View(), "已取消 UAC") {
+		t.Fatal(m.View())
+	}
+}
+
 func TestLiveDashboard(t *testing.T) {
 	now := time.Now()
 	rows := make([]host.Activity, 5)

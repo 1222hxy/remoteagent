@@ -53,7 +53,7 @@ func (l *activityLog) begin(id, tool string, args mcpArgs) *Activity {
 		if display := string(args["display"]); len(display) > 0 && len(display) < 10 {
 			a.Detail = "Display " + display
 		}
-	case "run_command":
+	case "run_command", "request_admin_pwsh":
 		a.Detail = field("command")
 	case "manage_file":
 		a.Detail = field("action") + " " + field("path")

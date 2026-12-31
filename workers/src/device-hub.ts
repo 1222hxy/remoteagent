@@ -1,5 +1,5 @@
 const namePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
-export const writes = new Set(["run_command", "stop_task", "write_file", "manage_file", "write_stdin", "download_file"]);
+export const writes = new Set(["run_command", "request_admin_pwsh", "stop_task", "write_file", "manage_file", "write_stdin", "download_file"]);
 const controlTools = new Set([...writes, "take_screenshot", "list_files", "read_file", "get_file_info", "search_files", "grep_files", "read_lines"]);
 const tools = new Set([
   "get_system", "get_hardware", "get_disk", "list_processes", "list_software",
@@ -7,6 +7,7 @@ const tools = new Set([
 ]);
 
 export function lostReply(tool: string, message: string) {
+  if (tool === "request_admin_pwsh") return { code: "result_unknown", message: message + "，请向本机用户核实是否收到提示，不要自动重试。" };
   if (tool === "set_device_note" || tool === "create_pairing_code" || tool === "revoke_pairing") return {code:"result_unknown", message};
   if (!writes.has(tool)) return { code: "unreachable", message };
   const hint = ["run_command", "stop_task", "write_stdin", "download_file"].includes(tool)

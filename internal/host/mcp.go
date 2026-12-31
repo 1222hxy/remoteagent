@@ -87,6 +87,21 @@ func (h *Engine) MCP(ctx context.Context, control bool, request []byte) []byte {
 
 func (h *Engine) mcpTool(ctx context.Context, id, tool string, a mcpArgs) p.Response {
 	switch tool {
+	case "request_admin_pwsh":
+		var command string
+		if !a.take("command", &command) || len(a) != 0 || strings.TrimSpace(command) == "" ||
+			strings.ContainsRune(command, 0) || utf8.RuneCountInString(command) > 16384 {
+			return p.Fail(p.Invalid, "请提供需要本机用户核对的 PowerShell 命令文本")
+		}
+		if runtime.GOOS != "windows" || h.activity == nil {
+			return p.Fail(p.Unsupported, "请在 Windows 上使用 RemoteAgent 被控端交互界面")
+		}
+		// The activity log holds a preview. No task, stdin or remote approval
+		// handle is created for an administrator console.
+		return p.OK(map[string]any{
+			"state": "local_action_required", "executed": false,
+			"message": "请提醒用户在被控电脑核对命令，手动确认 Windows UAC 并在本机管理员 PowerShell 中执行。未自动执行。",
+		})
 	case "write_stdin":
 		return h.writeStdin(ctx, id, a)
 	case "get_task_history":

@@ -32,6 +32,7 @@ type livePanel struct {
 	urlHidden     bool
 	copyUntil     time.Time
 	copyFailed    bool
+	admin         adminConsole
 }
 
 func newLivePanel(lang Language, name, base string, read host.ActivitySource, conn func() (string, bool)) *livePanel {
@@ -70,6 +71,9 @@ func (m *livePanel) printChanges(parent context.Context) func() {
 					old, seen := previous[a.Seq]
 					if !seen || old.Ended != a.Ended {
 						fmt.Printf("\n%s  %s  %s  %s\n", a.Started.Format("15:04:05"), m.result(a), m.label(a), m.detail(a))
+						if a.Tool == "request_admin_pwsh" && a.Failure == "" && !a.Ended.IsZero() {
+							fmt.Println(m.Text("未执行。请核对预览，在本机以管理员身份打开 pwsh 并手动确认 UAC。", "Not executed. Review the preview, open pwsh as administrator locally and confirm UAC."))
+						}
 					}
 					if a.Offset > old.Offset {
 						// Sanitize the full preview before displaying its last line.
@@ -155,6 +159,9 @@ func (m *livePanel) grouped() ([]activityRow, int) {
 
 func (m *livePanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
+	case adminOpened:
+		m.admin.busy = false
+		m.admin.notice = v.message
 	case copyResult:
 		m.copyUntil = m.now.Add(2 * time.Second)
 		m.copyFailed = v.err != nil
@@ -199,6 +206,13 @@ func (m *livePanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		items, i := m.grouped()
 		switch key {
+		case "a":
+			if len(items) > 0 && m.canOpenAdmin(items[i].Activity) {
+				m.focus = items[i].Seq
+				m.admin = adminConsole{seq: m.focus, busy: true}
+				lang := m.Language
+				return m, func() tea.Msg { return openLocalAdmin(lang) }
+			}
 		case "esc", "q", "2", "ctrl+c":
 			m.confirm = true
 		case "h":
@@ -275,7 +289,8 @@ func (m *livePanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 var liveNames = map[string][2]string{
-	"write_stdin": {"终端输入", "Send input"}, "get_task_history": {"任务历史", "History"}, "list_disks": {"磁盘列表", "Disks"},
+	"request_admin_pwsh": {"管理员请求", "Admin request"},
+	"write_stdin":        {"终端输入", "Send input"}, "get_task_history": {"任务历史", "History"}, "list_disks": {"磁盘列表", "Disks"},
 	"search_files": {"查找文件", "Find files"}, "grep_files": {"搜索内容", "Search"}, "read_lines": {"按行读取", "Read lines"}, "get_file_info": {"文件信息", "File info"}, "download_file": {"下载文件", "Download"},
 	"run_command": {"执行命令", "Command"}, "take_screenshot": {"截取屏幕", "Screenshot"},
 	"get_system": {"系统概览", "System"}, "get_hardware": {"硬件信息", "Hardware"}, "get_disk": {"磁盘用量", "Disk usage"},
@@ -313,6 +328,9 @@ func (m *livePanel) status(a host.Activity) (string, lipgloss.Style) {
 	}
 	if a.Failure != "" {
 		return m.Text("× 失败", "! FAIL"), liveRed
+	}
+	if a.Tool == "request_admin_pwsh" {
+		return m.Text("◇ 提示", "* NOTICE"), liveGold
 	}
 	return m.Text("✓ 完成", "+ OK"), liveGreen
 }

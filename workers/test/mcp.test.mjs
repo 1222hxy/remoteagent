@@ -108,7 +108,7 @@ test("Streamable HTTP negotiation and discovery for 2025 clients", async () => {
   }
   const init = await request("initialize", { protocolVersion, capabilities: {}, clientInfo: { name: "legacy", version: "1" } });
   assert.equal(init.protocolVersion, protocolVersion);
-  assert.equal((await request("tools/list", {})).tools.length, 26);
+  assert.equal((await request("tools/list", {})).tools.length, 27);
   const list = await request("tools/call", { name: "list_devices", arguments: {} });
   assert.deepEqual(JSON.parse(list.content[0].text).devices, []);
 });
@@ -119,10 +119,10 @@ test("discover all tools offline and call a simulated device over WebSocket", as
     "create_pairing_code", "download_file", "get_disk", "get_file_info", "get_hardware", "get_system",
     "get_task_history", "get_task_status", "grep_files", "list_devices", "list_disks", "list_files",
     "list_processes", "list_software", "manage_file", "read_file", "read_lines", "read_task_output",
-    "revoke_pairing", "run_command", "search_files", "set_device_note", "stop_task", "take_screenshot",
+    "request_admin_pwsh", "revoke_pairing", "run_command", "search_files", "set_device_note", "stop_task", "take_screenshot",
     "write_file", "write_stdin",
   ]);
-  for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, !["create_pairing_code", "revoke_pairing", "run_command", "stop_task", "write_file", "manage_file", "download_file", "set_device_note", "write_stdin"].includes(tool.name));
+  for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, !["create_pairing_code", "revoke_pairing", "request_admin_pwsh", "run_command", "stop_task", "write_file", "manage_file", "download_file", "set_device_note", "write_stdin"].includes(tool.name));
   assert.deepEqual((await call("list_devices")).devices, []);
   const connect = name => mf.dispatchFetch("https://local.invalid/v2/device", { headers: {
     Upgrade: "websocket", Authorization: "Bearer " + deviceToken,
@@ -159,6 +159,8 @@ test("discover all tools offline and call a simulated device over WebSocket", as
   for (const [name, args] of [
     ["list_processes", { limit: 101 }], ["get_task_status", { task_id: "wrong" }],
     ["run_command", { command: "hostname", args: ["extra"] }],
+    ["request_admin_pwsh", { command: " " }],
+    ["request_admin_pwsh", { command: "Get-Date", confirm: true }],
   ]) {
     const result = await client.callTool({ name, arguments: { device: "box", ...args } });
     assert.equal(result.isError, true);
@@ -184,6 +186,8 @@ test("discover all tools offline and call a simulated device over WebSocket", as
   await call("set_device_note", {device: "other", note: "客厅电脑"});
   assert.equal((await call("list_devices")).devices.find(d => d.name === "other").note, "客厅电脑");
   assert.equal(calls.length, 9, "the other device must not receive the lost request");
+  const request = await call("request_admin_pwsh", { device: "box", command: "Get-Date" });
+  assert.deepEqual(request.received, { command: "Get-Date" });
 });
 
 test("only authenticated MCP issues codes, one redemption, independent credentials and revocation", async t => {
@@ -268,6 +272,10 @@ test("real ra-host reports metrics and transfers files and runs commands through
   assert.equal(device.control, true);
   assert.equal(device.status, "online");
   const args = { device: device.name };
+  // A headless host cannot display a local review prompt.
+  const notice = await client.callTool({ name: "request_admin_pwsh", arguments: { ...args, command: "Get-Date" } });
+  assert.equal(notice.isError, true);
+  assert.equal(JSON.parse(notice.content[0].text).error.code, "unsupported");
   if (process.env.RA_MCP_TEST_SCREEN === "1") {
     const screen = await client.callTool({ name: "take_screenshot", arguments: args });
     assert.ok(!screen.isError, screen.isError ? screen.content[0].text : undefined);

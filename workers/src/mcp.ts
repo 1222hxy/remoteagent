@@ -79,6 +79,8 @@ const tools = [
     z.strictObject({ device, path, encoding, offset: byteOffset, data: z.string().max(87384), total_bytes: z.int().nonnegative().optional().describe("Total decoded file size for progress tracking"), overwrite: z.boolean().optional() })],
   ["manage_file", "Create a directory, move or rename without overwriting, or delete a file or empty directory. Only delete on explicit request.",
     z.strictObject({ device, path, action: z.enum(["mkdir", "move", "delete"]), destination: path.optional().describe("Required only for move") })],
+  ["request_admin_pwsh", "On explicit request, show a proposed PowerShell command in the Windows host TUI. Tell the user to review it on the PC, manually confirm the Windows UAC prompt and run it locally. This sends a preview only. Never report execution or retry automatically.",
+    z.strictObject({ device, command: z.string().min(1).max(16384).regex(/\S/).refine(s => !s.includes("\0")) })],
   ["run_command", "Run a command as the host user on explicit request. Windows PowerShell or Linux /bin/sh. Returns task_id. Check get_task_status and read_task_output. Do not retry uncertain starts.",
     z.strictObject({ device, command: z.string().min(1).max(16384).regex(/\S/), dir: path.optional(),
       interactive: z.boolean().optional().describe("Keep stdin open for write_stdin"), tty: z.boolean().optional().describe("Use a pseudoterminal with merged output"), yield_time_ms,
@@ -148,7 +150,7 @@ async function invoke(devices: DurableObjectNamespace, tool: string, input: Reco
 }
 
 function server(devices: DurableObjectNamespace) {
-  const mcp = new McpServer({ name: "remoteagent", version: "1.1.0" });
+  const mcp = new McpServer({ name: "remoteagent", version: "1.2.0" });
   for (const [name, description, inputSchema] of tools) {
     const write = writes.has(name) || name === "set_device_note" || name === "create_pairing_code" || name === "revoke_pairing";
     mcp.registerTool(name, {

@@ -83,6 +83,14 @@
 
 `read_file` 返回 `progress_percent`。`write_file` 每块附上 `total_bytes` 时也会返回进度及 `complete`。分块传输使用原始文件的字节偏移量，每块单独编码和解码。已写入的块立即可见。传大文件时建议先写到新路径，确认内容后再移动。读写仅接受普通文件，末级路径不能是符号链接。若写入回执丢失，先核对文件大小和内容再继续。
 
+### 请求本机管理员协助（Windows）
+
+`request_admin_pwsh` 接收 `device` 和自定义 `command` 文本，要求设备已授权控制且正在使用 Windows 被控端交互界面。请求会显示在实时活动中。返回 `local_action_required` 和 `executed: false` 仅表示提示已送达。请明确提醒用户在被控电脑上手动处理 UAC。
+
+1. 选择「管理员请求」，在「概览」核对提议的命令。预览可能脱敏，内容不完整时请先确认原文。
+2. 在两分钟内按 **A** 请求打开空白管理员 PowerShell 7，在 Windows UAC 提示中手动确认或取消。快捷键仅使用全机安装的 `Program Files\PowerShell\7\pwsh.exe`。使用个人安装或逐行模式时，直接在开始菜单中选择 PowerShell 7 的「以管理员身份运行」。
+3. 确认理解操作后，在独立窗口中自行执行。RemoteAgent 不会把命令传给该窗口，也不会创建可远程输入的任务或回传窗口输出。完成后请关闭管理员窗口。
+
 ### 直接执行命令
 
 `run_command` 需要 `control: true`，接收 `command`、可选工作目录 `dir` 和 `timeout_seconds`（默认 600 秒，可设 1 到 86400 秒）。Windows 默认使用非交互式 Windows PowerShell，Linux 使用 `/bin/sh`。命令不需要本地预配置。启动后返回 `task_id`，任务在设备上继续运行。
