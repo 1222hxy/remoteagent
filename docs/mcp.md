@@ -114,19 +114,20 @@
 
 ### 压缩命令输出
 
-`read_task_output` 省略 `mode` 默认沿用 `raw`，可读取原始分流输出或结构化任务的 `result`。以下三个视图仅适用于命令输出，合并标准输出和错误流，移除 ANSI 控制序列，折叠相邻重复行。
+`read_task_output` 省略 `mode` 默认沿用 `raw`，可读取原始分流输出或结构化任务的 `result`。以下四个视图仅适用于命令输出，合并标准输出和错误流，移除 ANSI 控制序列，折叠相邻重复行。用 `lines` 控制最大行组数，默认 40，范围 1 到 200。
 
 | 模式 | 用途 |
 | --- | --- |
 | `summary` | 统计日志并优先返回疑似错误及上下文，未发现错误时显示末尾最多 5 组。 |
 | `errors` | 只返回疑似错误及前后各 `context_lines` 行，默认 2，可设 0 到 5。 |
-| `tail` | 查看最近输出。用 `lines` 控制各压缩视图的最大行组数，默认 40，范围 1 到 200。 |
+| `tail` | 查看最近输出，同时统计整个读取范围内的行数、匹配数及疑似错误等。 |
+| `fast_tail` | 快速查看最近输出。先从末尾 32 KiB 向前查找，需要时再读取完整范围。省略 `total_lines`、`matched_lines`、`error_lines`、`pass_lines`。需要 v0.2.7 或更高版本的被控端和支持该模式的 Worker。 |
 
 ```json
-{"device":"pc-12345678","task_id":"11111111111111111111111111111111","mode":"tail","filter":"(?i)epoch|loss","lines":10}
+{"device":"pc-12345678","task_id":"11111111111111111111111111111111","mode":"fast_tail","filter":"(?i)epoch|loss","lines":10}
 ```
 
-`filter` 是 Go 正则，先过滤再压缩。只传过滤条件时自动用 `tail`。压缩模式从 `offset` 扫到当前保留日志末尾，`next_offset` 用于增量读取。每条 `lines` 记录含原始字节偏移 `offset`、文本 `text` 和可选重复次数 `repeat`。可将某行的偏移传给 `raw` 回读原文。每行预览最多 1024 字节，文本总量受 `max_bytes` 限制。`truncated` 表示有截断，`gap` 表示原始缓存已有部分被覆盖。
+`filter` 是 Go 正则，先过滤再压缩。只传过滤条件时自动用 `tail`。压缩模式的读取范围从 `offset` 到当前保留日志末尾，`next_offset` 用于增量读取。每条 `lines` 记录含原始字节偏移 `offset`、文本 `text` 和可选重复次数 `repeat`。可将某行的偏移传给 `raw` 回读原文。每行预览最多 1024 字节，文本总量受 `max_bytes` 限制。`truncated` 表示有截断，`gap` 表示原始缓存已有部分被覆盖。
 
 `error_lines` 和 `pass_lines` 根据日志关键词统计行数，测试结果请以原始报告和退出码为准。
 

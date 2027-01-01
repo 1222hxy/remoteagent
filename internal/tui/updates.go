@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,18 +24,30 @@ type updateState struct {
 	err                                                      error
 }
 
+// Higher priority requests replace pending work, never the other way round.
+type updateRequest int
+
+const (
+	noRequest updateRequest = iota
+	checkOnly
+	automatic
+	manualInstall
+)
+
 type updateCenter struct {
-	mu      sync.Mutex
-	s       updateState
-	path    string
-	request chan bool
-	cancel  context.CancelFunc
-	stopped chan struct{}
+	mu       sync.Mutex
+	s        updateState
+	path     string
+	request  chan struct{}
+	pending  updateRequest
+	stopAuto context.CancelFunc
+	cancel   context.CancelFunc
+	stopped  chan struct{}
 }
 
 func startUpdates(parent context.Context, dir string, run UpdateFunc) *updateCenter {
 	ctx, cancel := context.WithCancel(parent)
-	u := &updateCenter{path: filepath.Join(dir, "auto-update.json"), request: make(chan bool, 1), cancel: cancel, stopped: make(chan struct{})}
+	u := &updateCenter{path: filepath.Join(dir, "auto-update.json"), request: make(chan struct{}, 1), cancel: cancel, stopped: make(chan struct{})}
 	var opt struct {
 		Auto bool `json:"auto"`
 	}
@@ -47,19 +60,32 @@ func startUpdates(parent context.Context, dir string, run UpdateFunc) *updateCen
 		defer close(u.stopped)
 		tick := time.NewTicker(6 * time.Hour)
 		defer tick.Stop()
-		install := u.state().auto
+		kind := automatic
 		for ctx.Err() == nil {
 			u.mu.Lock()
+			if kind == noRequest {
+				kind, u.pending = u.pending, noRequest
+			}
+			install := kind == manualInstall || (kind == automatic && u.s.auto)
+			runCtx, stop := context.WithCancel(ctx)
+			if kind == automatic && install {
+				u.stopAuto = stop
+			}
 			u.s.checking, u.s.installing, u.s.err = true, install, nil
 			u.s.done, u.s.total = 0, 0
 			u.mu.Unlock()
-			result, err := run(ctx, install, func(done, total int64) {
+			result, err := run(runCtx, install, func(done, total int64) {
 				u.mu.Lock()
 				u.s.done, u.s.total = done, total
 				u.mu.Unlock()
 			})
 			u.mu.Lock()
-			u.s.checking, u.s.err = false, err
+			if u.stopAuto != nil && runCtx.Err() != nil && errors.Is(err, context.Canceled) {
+				err = nil
+			}
+			stop()
+			u.stopAuto = nil
+			u.s.checking, u.s.installing, u.s.err = false, false, err
 			if result != nil {
 				u.s.latest, _ = result["latest"].(string)
 				u.s.notes, _ = result["changelog"].(string)
@@ -76,8 +102,9 @@ func startUpdates(parent context.Context, dir string, run UpdateFunc) *updateCen
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				install = u.state().auto
-			case install = <-u.request:
+				kind = automatic
+			case <-u.request:
+				kind = noRequest
 			}
 		}
 	}()
@@ -92,13 +119,15 @@ func (u *updateCenter) state() updateState {
 	return u.s
 }
 
-func (u *updateCenter) check(install bool) {
-	s := u.state()
-	if s.installed || (s.checking && (s.installing || !install)) {
+func (u *updateCenter) check(kind updateRequest) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.s.installed || (u.s.checking && (kind == checkOnly || u.s.installing && u.stopAuto == nil)) {
 		return
 	}
+	u.pending = max(u.pending, kind)
 	select {
-	case u.request <- install:
+	case u.request <- struct{}{}:
 	default:
 	}
 }
@@ -113,9 +142,12 @@ func (u *updateCenter) toggle() error {
 	}
 	u.mu.Lock()
 	u.s.auto = !s.auto
+	if !u.s.auto && u.stopAuto != nil {
+		u.stopAuto()
+	}
 	u.mu.Unlock()
 	if !s.auto {
-		u.check(true)
+		u.check(automatic)
 	}
 	return nil
 }
@@ -195,7 +227,7 @@ func (u *updateCenter) menu(ctx context.Context, simple bool, lang Language) err
 		notice = ""
 		switch idx {
 		case 0:
-			u.check(true)
+			u.check(manualInstall)
 		case 1:
 			if s.forced {
 				notice = t("由环境变量 RA_AUTO_UPDATE 控制。", "Controlled by RA_AUTO_UPDATE.") + "\n"
@@ -203,7 +235,7 @@ func (u *updateCenter) menu(ctx context.Context, simple bool, lang Language) err
 				notice = t("无法保存设置。", "Could not save setting.") + "\n"
 			}
 		case 2:
-			u.check(false)
+			u.check(checkOnly)
 		default:
 			return nil
 		}

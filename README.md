@@ -55,6 +55,8 @@ curl -fLo remoteagent https://ra.cocoseek.xyz/dl/remoteagent && chmod +x remotea
 
 单文件版启动时和每隔 6 小时在后台检查正式版。首页按 **4** 打开更新中心，查看当前版本、最新版本和更新日志，长日志用 PgUp / PgDn 翻页。按 **1** 下载并安装，按 **2** 切换自动安装，按 **3** 重新检查。自动安装默认关闭，选择会保存到本机。安装成功后重新打开程序生效，当前会话不会自动重启。
 
+从 v0.2.7 起，关闭自动安装会取消正在进行的自动下载，并让排队中的自动安装改为仅检查。手动选择的安装仍会执行。
+
 从 v0.2.3 起，版本信息、更新日志和安装包均经 [ra.cocoseek.xyz](https://ra.cocoseek.xyz/dl/updates/latest) 获取，客户端不直连 GitHub。`RemoteAgent update --check` 只检查更新，`RemoteAgent update` 校验包的 SHA-256、程序标识和架构后安装。环境变量 `RA_AUTO_UPDATE=1` 或 `0` 可强制开启或关闭自动安装。自动更新不会部署云端 Worker。
 
 ## 在 ChatGPT 中使用
@@ -165,7 +167,7 @@ go test ./...
 go test -tags smoke -count=1 -run 'TestCLI|TestUnifiedCLI' ./tests/integration
 ```
 
-`go run ./scripts/release.go -out dist/0.2.5` 生成 Windows 和 Linux AMD64 单文件版、自动更新归档、更新清单、Workers 源码包及 `SHA256SUMS`。只有开发或部署 Worker 时需要 Node.js，参见 [Workers 说明](workers/README.md)。
+`go run ./scripts/release.go -out dist/0.2.7` 生成 Windows 和 Linux AMD64 单文件版、自动更新归档、更新清单、Workers 源码包及 `SHA256SUMS`。只有开发或部署 Worker 时需要 Node.js，参见 [Workers 说明](workers/README.md)。
 
 ## 自动构建与发布
 

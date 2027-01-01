@@ -63,6 +63,12 @@ func (m *Manager) WaitTasks(ctx context.Context, owner string, ids []string, all
 // LogWindow copies the retained merged log in chronological order in one
 // snapshot. Formatting and regular expressions run after releasing the lock.
 func (m *Manager) LogWindow(ctx context.Context, owner string, q p.Request) (p.Response, []byte) {
+	return m.LogSuffix(ctx, owner, q, 0)
+}
+
+// LogSuffix optionally bounds the copy to the newest maxBytes. Gap still
+// describes retention loss, independent of the caller's snapshot size.
+func (m *Manager) LogSuffix(ctx context.Context, owner string, q p.Request, maxBytes int64) (p.Response, []byte) {
 	if q.Offset < 0 || q.WaitMS < 0 || q.WaitMS > 5000 {
 		return p.Fail(p.Invalid, "无效的读取位置或等待时长"), nil
 	}
@@ -84,6 +90,9 @@ func (m *Manager) LogWindow(ctx context.Context, owner string, q p.Request) (p.R
 	r := j.response()
 	first := max(q.Offset, r.FirstOffset)
 	r.Gap = first > q.Offset
+	if maxBytes > 0 {
+		first = max(first, r.EndOffset-maxBytes)
+	}
 	data := make([]byte, r.EndOffset-first)
 	if len(data) > 0 {
 		start := int(first % int64(j.log.capacity))

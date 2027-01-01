@@ -91,7 +91,7 @@ func release(out string) error {
 			for _, name := range []string{
 				"README.md", "package.json", "package-lock.json", "tsconfig.json",
 				"cloudflare.config.ts", "src/index.ts", "src/device-hub.ts", "src/mcp.ts", "src/home.ts", "src/illustration.ts", "src/download.ts",
-				"test/entry.test.mjs", "test/device-hub.test.mjs", "test/mcp.test.mjs",
+				"test/entry.test.mjs", "test/device-hub.test.mjs", "test/mcp.test.mjs", "test/browser-download.test.mjs",
 			} {
 				files = append(files, entry{filepath.Join("workers", name), name, 0644})
 			}

@@ -384,6 +384,12 @@ test("single-file RemoteAgent reports metrics and transfers files and runs comma
   assert.match((await call("read_task_output", { ...view, offset: errors.lines[0].offset })).chunks[0].text, /^error-demo/);
   const tail = await call("read_task_output", { ...view, mode: "tail", lines: 1, filter: "build|done" });
   assert.deepEqual(tail.lines.map(l => l.text), ["done"]);
+  const fast = await call("read_task_output", { ...view, mode: "fast_tail", lines: 1, filter: "build|done" });
+  assert.deepEqual(fast.lines, tail.lines);
+  assert.equal(fast.mode, "fast_tail");
+  assert.equal(fast.next_offset, tail.next_offset);
+  assert.equal(fast.truncated, true);
+  for (const field of ["total_lines", "matched_lines", "error_lines", "pass_lines"]) assert.ok(!(field in fast));
   assert.deepEqual((await call("read_task_output", { ...task, offset: output.next_offset })).chunks, []);
   const history = await call("get_task_history", args);
   assert.ok(history.tasks.some(t => t.task_id === task_id));

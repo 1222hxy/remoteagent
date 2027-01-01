@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"regexp"
@@ -74,9 +75,9 @@ type logSummary struct {
 func (h *Engine) compactOutput(ctx context.Context, q p.Request, a mcpArgs, mode string, budget int) p.Response {
 	var filter string
 	limit, around := 40, 2
-	if (mode != "errors" && mode != "summary" && mode != "tail") || !a.take("filter", &filter) || len(filter) > 512 ||
+	if (mode != "errors" && mode != "summary" && mode != "tail" && mode != "fast_tail") || !a.take("filter", &filter) || len(filter) > 512 ||
 		!a.take("lines", &limit) || limit < 1 || limit > 200 || !a.take("context_lines", &around) || around < 0 || around > 5 || len(a) != 0 {
-		return p.Fail(p.Invalid, "输出模式应为 raw、summary、errors 或 tail，行数 1 到 200，上下文 0 到 5 行")
+		return p.Fail(p.Invalid, "输出模式应为 raw、summary、errors、tail 或 fast_tail，行数 1 到 200，上下文 0 到 5 行")
 	}
 	var re *regexp.Regexp
 	if filter != "" {
@@ -86,11 +87,34 @@ func (h *Engine) compactOutput(ctx context.Context, q p.Request, a mcpArgs, mode
 			return p.Fail(p.Invalid, "filter 不是有效的 Go 正则表达式")
 		}
 	}
+	if mode == "fast_tail" {
+		for size := int64(32 << 10); ; size = 0 {
+			r, data := h.jobs.LogSuffix(ctx, mcpOwner, q, size)
+			if r.Error != nil {
+				return r
+			}
+			start := r.EndOffset - int64(len(data))
+			view, enough := fastTail(ctx, data, start, re, limit, budget)
+			if ctx.Err() != nil {
+				return fileError(ctx.Err())
+			}
+			// A sparse filter, long line or repeated group may cross the
+			// suffix boundary. Retry once on a complete, consistent window.
+			if !enough && start > max(q.Offset, r.FirstOffset) {
+				continue
+			}
+			return p.OK(struct {
+				*p.Status
+				tailView
+			}{r.Status, view})
+		}
+	}
 	r, data := h.jobs.LogWindow(ctx, mcpOwner, q)
 	if r.Error != nil {
 		return r
 	}
-	view := summarizeLog(ctx, data, r.EndOffset-int64(len(data)), mode, re, limit, around, budget)
+	start := r.EndOffset - int64(len(data))
+	view := summarizeLog(ctx, data, start, mode, re, limit, around, budget)
 	if ctx.Err() != nil {
 		return fileError(ctx.Err())
 	}
@@ -98,6 +122,58 @@ func (h *Engine) compactOutput(ctx context.Context, q p.Request, a mcpArgs, mode
 		*p.Status
 		logSummary
 	}{r.Status, view})
+}
+
+// A reverse scan can stop after the first omitted group. Don't report
+// whole-window counts for a view that may only have visited a few lines.
+type tailView struct {
+	Mode      string    `json:"mode"`
+	Truncated bool      `json:"truncated,omitempty"`
+	Lines     []logLine `json:"lines"`
+}
+
+func fastTail(ctx context.Context, data []byte, start int64, filter *regexp.Regexp, limit, budget int) (tailView, bool) {
+	out := tailView{Mode: "fast_tail", Lines: make([]logLine, 0, limit)}
+	adjacent := false
+	for len(data) > 0 && ctx.Err() == nil {
+		end := len(data)
+		if data[end-1] == '\n' {
+			end--
+		}
+		i := bytes.LastIndexByte(data[:end], '\n') + 1
+		text := cleanLogLine(string(data[i:end]))
+		data = data[:i]
+		if filter != nil && !filter.MatchString(text) {
+			adjacent = false
+			continue
+		}
+		n := len(out.Lines)
+		if adjacent && out.Lines[n-1].Text == text {
+			prev := &out.Lines[n-1]
+			prev.Offset = start + int64(i)
+			prev.Repeat = max(1, prev.Repeat) + 1
+			continue
+		}
+		if n == limit {
+			out.Truncated = true
+			break
+		}
+		out.Lines = append(out.Lines, logLine{Offset: start + int64(i), Text: text})
+		adjacent = true
+	}
+	out.Lines, out.Truncated = trimLogLines(out.Lines, budget, out.Truncated)
+	slices.Reverse(out.Lines)
+	// The first line of a suffix may be incomplete. Only trust early
+	// termination if even the omitted group starts after a newline.
+	return out, len(data) > 0
+}
+
+func cleanLogLine(text string) string {
+	text = strings.TrimSuffix(text, "\r")
+	if strings.ContainsRune(text, '\x1b') {
+		return ansi.Strip(text)
+	}
+	return text
 }
 
 // Store only bounded excerpts. Byte offsets always address the original
@@ -137,10 +213,7 @@ func summarizeLog(ctx context.Context, data []byte, start int64, mode string, fi
 		offset := start
 		start += int64(len(raw))
 		out.Total++
-		text := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
-		if strings.ContainsRune(text, '\x1b') {
-			text = ansi.Strip(text)
-		}
+		text := cleanLogLine(strings.TrimSuffix(raw, "\n"))
 		if filter != nil && !filter.MatchString(text) {
 			continue
 		}
@@ -189,24 +262,27 @@ func summarizeLog(ctx context.Context, data []byte, start int64, mode string, fi
 			out.Truncated = true
 		}
 	}
-	for i := range out.Lines {
+	out.Lines, out.Truncated = trimLogLines(out.Lines, budget, out.Truncated)
+	slices.SortFunc(out.Lines, func(a, b logLine) int { return cmp.Compare(a.Offset, b.Offset) })
+	return out
+}
+
+func trimLogLines(lines []logLine, budget int, truncated bool) ([]logLine, bool) {
+	for i := range lines {
 		if budget <= 0 {
-			out.Lines = out.Lines[:i]
-			out.Truncated = true
-			break
+			return lines[:i], true
 		}
-		line := &out.Lines[i]
+		line := &lines[i]
 		text := strings.ToValidUTF8(line.Text, "�")
 		n := min(len(text), budget, 1024)
 		if n < len(text) {
 			for n > 0 && !utf8.RuneStart(text[n]) {
 				n--
 			}
-			out.Truncated = true
+			truncated = true
 		}
 		line.Text = text[:n]
 		budget -= n
 	}
-	slices.SortFunc(out.Lines, func(a, b logLine) int { return cmp.Compare(a.Offset, b.Offset) })
-	return out
+	return lines, truncated
 }

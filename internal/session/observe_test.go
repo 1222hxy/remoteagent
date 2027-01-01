@@ -62,6 +62,10 @@ func TestLogWindowWrap(t *testing.T) {
 		t.Fatal(r, string(b))
 	}
 	_, part := m.LogWindow(t.Context(), "me", p.Request{ID: id, Offset: 5})
+	s, suffix := m.LogSuffix(t.Context(), "me", p.Request{ID: id, Offset: 3}, 4)
+	if s.Gap || s.FirstOffset != 3 || s.NextOffset != 9 || string(suffix) != "fghi" {
+		t.Fatal(s, string(suffix))
+	}
 	j.log.append([]byte("overwritten"), 'o')
 	if string(part) != "fghi" || string(b) != "defghi" {
 		t.Fatal("window shared mutable history")

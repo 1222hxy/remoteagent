@@ -63,6 +63,83 @@ func TestUpdateCenter(t *testing.T) {
 	}
 }
 
+func TestQueuedUpdatePreference(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		manual bool
+	}{{"automatic", false}, {"manual", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RA_AUTO_UPDATE", "")
+			calls := make(chan bool, 1)
+			resume := make(chan struct{})
+			u := startUpdates(t.Context(), t.TempDir(), func(ctx context.Context, install bool, _ func(int64, int64)) (map[string]any, error) {
+				calls <- install
+				select {
+				case <-ctx.Done():
+				case <-resume:
+				}
+				return nil, nil
+			})
+			defer u.close()
+			if <-calls {
+				t.Fatal("unexpected initial installation")
+			}
+			if err := u.toggle(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.manual {
+				u.check(manualInstall)
+			}
+			if err := u.toggle(); err != nil {
+				t.Fatal(err)
+			}
+			close(resume)
+			select {
+			case install := <-calls:
+				if install != tc.manual || u.state().auto {
+					t.Fatal(install, u.state())
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("pending update lost")
+			}
+		})
+	}
+}
+
+func TestDisableDuringAutoDownload(t *testing.T) {
+	t.Setenv("RA_AUTO_UPDATE", "")
+	checked := make(chan struct{})
+	started := make(chan struct{})
+	u := startUpdates(t.Context(), t.TempDir(), func(ctx context.Context, install bool, _ func(int64, int64)) (map[string]any, error) {
+		if install {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		close(checked)
+		return nil, nil
+	})
+	defer u.close()
+	<-checked
+	if err := u.toggle(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("download never started")
+	}
+	if err := u.toggle(); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); u.state().checking && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if s := u.state(); s.checking || s.auto || s.err != nil || s.installed {
+		t.Fatal(s)
+	}
+}
+
 func TestUpdatePages(t *testing.T) {
 	m := picker{title: "Updates", width: 70, height: 20, labels: []string{"Install", "Back"}, pages: true,
 		note: "Changelog\n" + strings.Repeat("item\n", 30) + "last"}

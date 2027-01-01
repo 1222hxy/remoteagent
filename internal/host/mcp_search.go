@@ -128,6 +128,9 @@ func searchTree(ctx context.Context, root, pattern string, re *regexp.Regexp, of
 	var visited, skipped, matched, size int
 	more, partial := false, false
 	budget := int64(64 << 20)
+	// Reuse one bounded buffer per walk. Previews are copied into strings
+	// before the next file is opened.
+	var scratch []byte
 	add := func(h hit) error {
 		matched++
 		if matched <= offset {
@@ -196,9 +199,14 @@ func searchTree(ctx context.Context, root, pattern string, re *regexp.Regexp, of
 			skipped++
 			return nil
 		}
-		data, e := io.ReadAll(io.LimitReader(f, info.Size()))
+		if size := int(info.Size()); size > cap(scratch) {
+			scratch = make([]byte, min(2<<20, max(size, 2*cap(scratch))))
+		}
+		n, e := io.ReadFull(f, scratch[:info.Size()])
 		f.Close()
-		if e != nil || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		// A file can shrink after stat. Only inspect the bytes actually read.
+		data := scratch[:n]
+		if (e != nil && e != io.EOF && e != io.ErrUnexpectedEOF) || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 			skipped++
 			return nil
 		}

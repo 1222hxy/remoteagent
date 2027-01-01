@@ -50,6 +50,9 @@ async function accelerated(link,control) {
     throw Error("暂无加速包");
   const archive = new Uint8Array(asset.size);
   const block = 512*1024;
+  const active = new Set();
+  let full, allowParallel;
+  const supported = new Promise(resolve=>{allowParallel=resolve});
   let next=0, received=0, last=0;
   const started=performance.now();
   function update(n) {
@@ -60,41 +63,77 @@ async function accelerated(link,control) {
     const rate=received*1000/Math.max(1,now-started)/1024;
     const speed=rate>1024?(rate/1024).toFixed(1)+" MiB/s":Math.round(rate)+" KiB/s";
     meter.value=received/asset.size;
-    statusText.textContent="加速下载中 · "+Math.floor(meter.value*100)+"% · "+speed;
+    statusText.textContent=(full?"普通下载中":"加速下载中")+" · "+Math.floor(meter.value*100)+"% · "+speed;
   }
   async function worker() {
-    while (next<asset.size) {
+    while (!full && next<asset.size) {
       signal.throwIfAborted();
       let pos=next;
       next+=block;
       const end=Math.min(next,asset.size);
-      for (let attempt=0;pos<end;attempt++) {
+      for (let attempt=0;!full && pos<end;attempt++) {
         const req=new AbortController();
         const stop=()=>req.abort();
+        active.add(stop);
         signal.addEventListener("abort",stop);
         const timeout=setTimeout(stop,45000);
         try {
           const range=pos+"-"+(end-1);
           const r=await fetch("/dl/updates/"+file,{headers:{Range:"bytes="+range},signal:req.signal,redirect:"error",cache:"no-store"});
+          if (full) { stop(); return; }
+          if (r.status===200 || r.status===416) {
+            // Reuse an ignored Range's full body. If the server rejected
+            // the range, try the same pinned archive once without Range.
+            full={body:r.status===200?r.body:null,req,stop};
+            if (r.status===416) r.body?.cancel().catch(()=>{});
+            for (const abort of active) if (abort!==stop) abort();
+            return;
+          }
           if (r.status!==206 || r.headers.get("Content-Range")!=="bytes "+range+"/"+asset.size) {
             stop();
             throw Error("分段响应异常");
           }
+          allowParallel();
           await collect(r.body,archive,pos,end,n=>{pos+=n;update(n)});
           break;
         } catch (e) {
           signal.throwIfAborted();
+          if (full) return;
           if (attempt>=2 || pos===end) throw Error("加速下载中断，请重试");
           await new Promise(resolve=>setTimeout(resolve,250*(attempt+1)));
           signal.throwIfAborted();
         } finally {
           clearTimeout(timeout);
-          signal.removeEventListener("abort",stop);
+          active.delete(stop);
+          if (full?.stop!==stop) signal.removeEventListener("abort",stop);
         }
       }
     }
   }
-  await Promise.all(Array.from({length:6},worker));
+  // Use the first real block as the probe. Start the other five as soon
+  // as its headers arrive, without waiting for the body.
+  const first=worker();
+  await Promise.race([first,supported]);
+  if (!full) await Promise.all([first,...Array.from({length:5},worker)]);
+  signal.throwIfAborted();
+  if (full) {
+    // Wait for all segment writers to exit before overwriting the buffer.
+    received=last=0;
+    meter.value=0;
+    statusText.textContent="普通下载中…";
+    const timeout=setTimeout(full.stop,300000);
+    try {
+      if (!full.body) {
+        const r=await fetch("/dl/updates/"+file,{signal:full.req.signal,redirect:"error",cache:"no-store"});
+        if (r.status!==200 || !r.body) throw Error("普通下载失败，请重试");
+        full.body=r.body;
+      }
+      await collect(full.body,archive,0,asset.size,update);
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort",full.stop);
+    }
+  }
   signal.throwIfAborted();
   statusText.textContent="正在校验并解压…";
   await verify(archive,asset.digest);
