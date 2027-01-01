@@ -24,6 +24,32 @@ func typeText(m *model, value string) tea.Cmd {
 	return cmd
 }
 
+func TestExactCompletionWins(t *testing.T) {
+	m := newModel(t.Context(), "", Chinese, func(context.Context, control.Command) p.Response {
+		return p.OK(nil)
+	})
+	m.target = config.Device{Name: "lab"}
+	m.devices = []config.Device{{Name: "lab-2"}, m.target}
+	typeText(m, "/devices lab")
+	if got := m.options(); len(got) != 2 || got[0].name != "/devices lab" || got[1].name != "/devices lab-2" {
+		t.Fatal(got)
+	}
+	m.reset()
+	typeText(m, "/route")
+	cmd := key(m, tea.KeyEnter)
+	if m.routes || cmd == nil || cmd().(result).q.Action != "route-status" {
+		t.Fatal("Enter on /route must test the route, not open configuration")
+	}
+	m.cancel()
+	m.busy, m.cancel = "", nil
+	typeText(m, "/route")
+	key(m, tea.KeyDown)
+	key(m, tea.KeyEnter)
+	if !m.routes {
+		t.Fatal("explicit selection of /routes was lost")
+	}
+}
+
 func TestConsole(t *testing.T) {
 	id := p.NewID()
 	pin := strings.Repeat("b", 64)

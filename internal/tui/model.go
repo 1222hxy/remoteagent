@@ -238,6 +238,15 @@ func (m *model) options() []option {
 			}
 		}
 	}
+	// Keep an exact command or device name selected before longer prefixes.
+	// Arrow keys can still deliberately select another completion.
+	for i, o := range out {
+		if i > 0 && o.name == v {
+			copy(out[1:i+1], out[:i])
+			out[0] = o
+			break
+		}
+	}
 	return out
 }
 
