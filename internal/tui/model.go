@@ -188,7 +188,7 @@ type option struct{ name, hint string }
 func (m *model) commands() []option {
 	options := []option{
 		{"/devices", m.Text("选择或切换设备", "Select a paired device")},
-		{"/pair", m.Text("配对新设备", "Pair a new device")},
+		{"/pair", m.Text("选择或添加设备", "Choose or add a device")},
 		{"/id", m.Text("查看主控指纹（中转配对）", "Show controller fingerprint")},
 		{"/routes", m.Text("配置通道和自动选路", "Configure routes and failover")},
 		{"/lang", m.Text("语言和兼容模式", "Language and console mode")},

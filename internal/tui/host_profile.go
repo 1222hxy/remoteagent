@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -79,7 +80,7 @@ func (w wizard) hostPlan() (HostPlan, error) {
 	t := w.Text
 	var h HostPlan
 	switch w.choose(t("被控端 / 允许访问", "Host / Allow access"), []string{
-		t("自动连接   首次生成六位码，已配对直接上线", "Auto-connect   Pair by code or resume"),
+		t("自动连接   等待主控，已配对直接上线", "Auto-connect   Pair by code or resume"),
 		t("局域网直连   仅本地网络", "Local network only"),
 		t("ChatGPT MCP   启用完全控制", "ChatGPT MCP   Enable full remote control"),
 		t("高级设置   更换主控、自建中转、SSH", "Advanced   New controller, custom relay, SSH"),
@@ -189,13 +190,10 @@ func (w wizard) desktopPlan(fresh bool) (HostPlan, error) {
 	}
 	t := w.Text
 	return HostPlan{Kind: "auto", Endpoint: cloud.DesktopURL, Fresh: fresh, Desktop: &cloud.Prompt{Account: account,
-		Show: func(code string) {
-			fmt.Println(t("在主控端输入 /pair，选择本机。下方连接码三分钟内有效。", "On the controller, use /pair and select six-digit code. Expires in 3 minutes."))
-			fmt.Println(t("配对码  ", "Pairing code  ") + code)
-			fmt.Println(t("等待主控输入…  Ctrl+C 取消", "Waiting for controller... Ctrl+C cancels"))
-		},
-		Confirm: func(check string) bool {
-			return w.choose(t("核对主控端校验串  ", "Compare on controller  ")+check, []string{t("拒绝", "Reject"), t("两端一致，授权此主控", "Codes match, authorize controller")}, t("授权后允许以当前账户执行命令、读写文件，重新启动会自动连接。", "Grants full shell and file access as this user and saves the connection.")+"\n"+w.saveNotice()) == 1
+		Watch: w.waitScreen(true, account.Name),
+		Confirm: func(ctx context.Context, check string) bool {
+			w.ctx = ctx
+			return w.choose(check+t("    与主控窗口核对", "    Compare on controller"), []string{t("拒绝", "Reject"), t("两端一致，授权此主控", "Codes match, authorize controller")}, t("授权后允许以当前账户执行命令、读写文件，重新启动会自动连接。", "Grants full shell and file access as this user and saves the connection.")+"\n"+w.saveNotice()) == 1
 		},
 	}}, nil
 }

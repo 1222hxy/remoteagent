@@ -95,7 +95,7 @@ export class DesktopRegistry {
         this.limited(ip+":"+op, op==="new" || op==="claim" ? 10 : 300, now)) return reply(429);
     if (op === "status") return reply(200,{name});
     if (op === "list") {
-      const hosts=[...this.sql.exec<{name:string;code:string}>("SELECT hostName AS name,code FROM pending WHERE hostName<>? AND peer='' ORDER BY expires DESC",name)];
+      const hosts=[...this.sql.exec<{name:string;code:string}>("SELECT hostName AS name,code FROM pending WHERE peer='' ORDER BY expires DESC")];
       return reply(200,{hosts});
     }
     if (op === "new") {
@@ -115,14 +115,17 @@ export class DesktopRegistry {
     const row = this.sql.exec<Row>("SELECT * FROM pending WHERE code=?", code).toArray()[0];
     if (!row) return reply(410);
     if (op === "claim") {
-      if (row.peer || fp === row.host || row.hostName===name) return reply(410);
+      // Two windows on one installation share a login but use different
+      // pinned role keys and independent, random pairing sessions.
+      if (row.peer) return reply(409);
+      if (fp === row.host || row.owner === hash) return reply(422);
       this.sql.exec("UPDATE pending SET peer=?, guest=?,guestName=? WHERE code=?",fp,hash,name,code);
       return reply(200,{peer:row.host});
     }
     const host = row.owner===hash && fp===row.host && name===row.hostName;
     const guest = row.guest===hash && fp===row.peer && name===row.guestName;
     if (!host && !guest) return reply(410);
-    if (op === "cancel" && host && !row.approved) {
+    if (op === "cancel" && !row.approved) {
       this.sql.exec("DELETE FROM pending WHERE code=?",code);
       return reply(200);
     }

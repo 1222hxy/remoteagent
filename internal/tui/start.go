@@ -95,8 +95,8 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 				login = t("云端账户  ", "Cloud account   ") + account.Name
 			}
 			home := picker{title: t("选择这台电脑的角色", "Choose this computer's role"), labels: []string{
-				t("主控端    控制其他设备", "Controller   Manage another device"),
-				t("被控端    直连、中转或 ChatGPT MCP", "Host         Direct, relay or ChatGPT MCP"),
+				t("连接设备    主控端 · 选择设备或输入连接码", "Connect        Select a device or enter its code"),
+				t("允许连接    被控端 · 等待主控或启动 ChatGPT MCP", "Allow access   Wait for a controller or start ChatGPT MCP"),
 				t("语言与兼容模式 / Language", "Language and console mode"),
 				t("更新中心  下载、自动更新与更新日志", "Updates      Download, auto-update and changelog"),
 				login,
@@ -111,11 +111,14 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 			}
 			switch idx {
 			case 0:
+				name, notice = w.controllerMenu(send)
+				if name == "" {
+					continue
+				}
 				atHome = false
-				name = ""
 			case 1:
 				if err := w.hostConsole(host); err != nil {
-					notice = t("被控端提示", "Host") + " | " + err.Error()
+					notice = w.pairProblem(err.Error())
 				}
 				continue
 			case 2:
@@ -164,7 +167,15 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 		case m.back:
 			atHome = true
 		case m.pair:
-			name, notice = w.pairDevice(send)
+			if next, msg := w.controllerMenu(send); next != "" || msg != "" {
+				if next != "" {
+					name = next
+				}
+				notice = msg
+			}
+			if name == "" && host != nil {
+				atHome = true
+			}
 		case m.routes:
 			notice = w.configureRoutes(m.target, send)
 		default:
@@ -373,6 +384,9 @@ func (m *picker) View() string {
 	}
 	rows = append(rows, row(""), border(""))
 	help := " Up/Down + Enter  |  Esc / Q"
+	if !ascii(m.title) {
+		help = " ↑↓ 选择   回车确定   数字直达   Esc 返回"
+	}
 	if m.pages {
 		help += "  |  PgUp/Dn"
 	}

@@ -27,6 +27,7 @@ const DesktopURL = "https://ra.cocoseek.xyz"
 
 type Desk struct {
 	account                 Account
+	watch                   WaitScreen
 	base, self, proof, code string
 	client                  *http.Client
 }
@@ -82,8 +83,15 @@ func (d *Desk) post(ctx context.Context, op, peer, addr string) (grant, error) {
 		}
 	case 401, 403:
 		return result, errors.New("设备已被撤销或尚未登录，请重新登录 / Sign in again")
+	case 409:
+		return result, errors.New("已有主控在等待确认。请查看被控窗口，或取消后重新连接。 / Another connection is pending. Check the host window.")
+	case 422:
+		return result, errors.New("两个窗口使用了相同的角色密钥，请分别打开主控端和被控端。 / Use separate host and controller identities.")
 	case 410:
-		return result, errors.New("配对码已失效或已被使用 / Code expired or already used")
+		if op == "claim" {
+			return result, errors.New("连接码不正确或已过期。请刷新列表，或让被控端重新生成。 / Invalid or expired host code. Refresh the list or restart pairing on the host.")
+		}
+		return result, errors.New("连接已取消或超时。请在被控端重新开始。 / The connection was cancelled or timed out. Start again on the host.")
 	case 429:
 		return result, errors.New("操作过于频繁，请稍后重试 / Too many attempts")
 	default:
@@ -173,10 +181,40 @@ func (e Enrollment) Tokens(dir string) (map[string]string, error) {
 	return tokens, nil
 }
 
+// WaitScreen runs poll once and returns its error, or cancels the wait.
+type WaitScreen func(context.Context, string, func(context.Context) error) error
+
+func (d *Desk) monitor(ctx context.Context, value string, show func(string)) (grant, error) {
+	if d.watch == nil {
+		show(value)
+		return d.wait(ctx)
+	}
+	var g grant
+	err := d.watch(ctx, value, func(wait context.Context) error {
+		var e error
+		g, e = d.wait(wait)
+		return e
+	})
+	if err != nil {
+		return grant{}, err
+	}
+	if !identity.ValidID(g.Peer) {
+		return grant{}, errors.New("invalid pairing response")
+	}
+	return g, nil
+}
+
+func (d *Desk) cancelInvite() {
+	ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	_, _ = d.post(ctx, "cancel", "", "")
+}
+
 type Prompt struct {
+	Watch   WaitScreen
 	Account Account
 	Show    func(code string)
-	Confirm func(check string) bool
+	Confirm func(ctx context.Context, check string) bool
 }
 
 // Host is called only while the host instance lock is held. Resuming a
@@ -208,17 +246,19 @@ func (d *Desk) Host(ctx context.Context, dir string, grants *identity.Grants, ad
 	done := false
 	defer func() {
 		if !done {
-			clean, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_, _ = d.post(clean, "cancel", "", "")
+			d.cancelInvite()
 		}
 	}()
-	prompt.Show(d.code)
-	g, err := d.wait(ctx)
+	d.watch = prompt.Watch
+	g, err := d.monitor(ctx, d.code, prompt.Show)
 	if err != nil {
 		return Enrollment{}, err
 	}
-	if !prompt.Confirm(checkID(d.self, g.Peer)) || ctx.Err() != nil {
+	accepted := prompt.Confirm(ctx, checkID(d.self, g.Peer))
+	if ctx.Err() != nil {
+		return Enrollment{}, errors.New("授权超时。请重新选择自动连接。 / Approval timed out. Restart Auto-connect.")
+	}
+	if !accepted {
 		return Enrollment{}, errors.New("未授权 / Pairing declined")
 	}
 	e, err := d.save(dir, "host", g)
@@ -259,8 +299,20 @@ func (d *Desk) Host(ctx context.Context, dir string, grants *identity.Grants, ad
 type Send func(context.Context, control.Command) p.Response
 
 func PairDesktop(ctx context.Context, dir, name, code string, send Send, show func(string)) p.Response {
-	if !config.ValidName(name) || !sixDigits.MatchString(code) {
-		return p.Fail(p.Invalid, "请检查设备别名和六位配对码 / Invalid alias or code")
+	if !config.ValidName(name) {
+		return p.Fail(p.Invalid, "设备别名无效 / Invalid device alias")
+	}
+	return connect(ctx, dir, name, code, send, show, nil)
+}
+
+// ConnectDesktop lets the TUI select a waiting host without requiring an alias.
+func ConnectDesktop(ctx context.Context, dir, name, code string, send Send, watch WaitScreen) p.Response {
+	return connect(ctx, dir, name, code, send, func(string) {}, watch)
+}
+
+func connect(ctx context.Context, dir, name, code string, send Send, show func(string), watch WaitScreen) p.Response {
+	if (name != "" && !config.ValidName(name)) || !sixDigits.MatchString(code) {
+		return p.Fail(p.Invalid, "请输入被控端显示的 6 位连接码 / Enter the six-digit code shown on the host")
 	}
 	r := send(ctx, control.Command{Action: "id"})
 	if r.Error != nil {
@@ -274,6 +326,7 @@ func PairDesktop(ctx context.Context, dir, name, code string, send Send, show fu
 	if err != nil {
 		return p.Fail(p.Denied, "%v", err)
 	}
+	d.watch = watch
 	return d.join(ctx, dir, name, code, send, show)
 }
 
@@ -287,6 +340,15 @@ func (d *Desk) join(ctx context.Context, dir, name, code string, send Send, show
 	}
 	if !identity.ValidID(claim.Peer) || claim.Peer == d.self {
 		return p.Fail(p.Denied, "invalid host")
+	}
+	approved := false
+	defer func() {
+		if !approved {
+			d.cancelInvite()
+		}
+	}()
+	if name == "" {
+		name = "pc-" + claim.Peer[:8]
 	}
 	// A new cloud login may keep the same local identity. Preserve the alias
 	// and refresh only automatic profiles, never manually maintained routes.
@@ -312,11 +374,11 @@ func (d *Desk) join(ctx context.Context, dir, name, code string, send Send, show
 			return p.Fail(p.Conflict, "设备别名已存在 / Alias already in use")
 		}
 	}
-	show(checkID(claim.Peer, d.self))
-	g, err := d.wait(ctx)
+	g, err := d.monitor(ctx, checkID(claim.Peer, d.self), show)
 	if err != nil {
 		return p.Fail(p.Unreachable, "%v", err)
 	}
+	approved = true
 	if g.Peer != claim.Peer {
 		return p.Fail(p.Denied, "设备身份已变化")
 	}

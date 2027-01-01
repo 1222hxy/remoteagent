@@ -173,7 +173,9 @@ func hostPanel(ctx context.Context, lang Language, simple bool, info HostInfo, k
 				if addr == "" {
 					addr = t("暂无可用监听地址，使用中转", "No LAN listener, using relay")
 				}
-				return t("局域网  ", "LAN  ") + addr + "\n" + details()
+				return t("已配对。主控端按 1 选择已配对的设备。", "Paired. Press 1 on the controller and select the saved device.") + "\n" +
+					t("更换默认主控时，停止后按 2 → 4 → 1。", "To switch controllers, stop and choose 2 > 4 > 1.") + "\n" +
+					t("局域网  ", "LAN  ") + addr + "\n" + details()
 			}
 		}
 		if kind == "mcp" {
@@ -196,7 +198,7 @@ func hostPanel(ctx context.Context, lang Language, simple bool, info HostInfo, k
 			if e != nil {
 				return e
 			}
-			note := t("仅交给可信主控，有效期 10 分钟。主控端选择 /pair。\n", "Share only with a trusted controller. Valid for 10 minutes. Use /pair.\n") + code
+			note := t("仅交给可信主控，有效期 10 分钟。主控端按 1，选择「手动连接」。\n", "Share only with a trusted controller. Valid for 10 minutes. Press 1 and select Manual.\n") + code
 			_, err = menu(ctx, simple, title, []string{t("返回", "Back")}, note)
 		case 1:
 			note := strings.Join(info.Peers(), "\n")

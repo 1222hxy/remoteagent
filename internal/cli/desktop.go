@@ -128,7 +128,7 @@ func autoHost(s *Settings) *cobra.Command {
 		prompt := cloud.Prompt{
 			Account: account,
 			Show:    func(code string) { fmt.Fprintf(os.Stderr, "配对码 / Pairing code: %s (3 min)\n", code) },
-			Confirm: func(check string) bool {
+			Confirm: func(_ context.Context, check string) bool {
 				fmt.Fprintf(os.Stderr, "核对两端校验串 / Verify both screens: %s\n允许该主控以当前账户完全控制设备？ / Grant full shell access? [y/N] ", check)
 				var reply string
 				_, e := fmt.Fscanln(os.Stdin, &reply)

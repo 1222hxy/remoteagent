@@ -87,7 +87,7 @@ func (m *model) prompt() []string {
 	}
 	hint := m.Text("/ 命令   ↑↓ 历史   PgUp/PgDn 翻页   Ctrl+C 退出", "/ commands   Up/Down history   PgUp/PgDn scroll   Ctrl+C quit")
 	if m.unified {
-		hint = m.Text("/ 命令  /id 主控指纹  /pair 配对  /routes 通道  /back 切换角色", "/ commands  /id fingerprint  /pair  /routes  /back switch roles")
+		hint = m.Text("/ 命令   /pair 选择设备   /route 查看线路   Esc 返回首页", "/ commands   /pair devices   /route paths   Esc home")
 	}
 	if m.scroll > 0 {
 		hint = m.Text("PgDn 返回最新输出", "PgDn for newer output")
@@ -136,11 +136,8 @@ func (m *model) View() string {
 	head := []string{title, ""}
 	lines := m.lines()
 	// Reserve the menu's height so typing doesn't toggle the banner.
-	if m.width >= 66 && m.height >= 22+len(lines) && room >= 12+len(lines) && m.scroll == 0 {
+	if m.target.Name == "" && m.width >= 66 && m.height >= 22+len(lines) && room >= 12+len(lines) && m.scroll == 0 {
 		head = append(m.welcome(), "")
-		if m.target.Name != "" {
-			head = append(head, title)
-		}
 	}
 	if room < 3 {
 		head = nil

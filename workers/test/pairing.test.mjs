@@ -27,7 +27,7 @@ export async function checkDesktop(mf,call,base) {
   assert.equal((await post("poll",host)).status,202);
   assert.deepEqual((await (await post("list",peer)).json()).hosts,[{name:names[host],code}]);
   assert.deepEqual(await (await post("claim",peer)).json(),{peer:host});
-  assert.equal((await post("claim",peer)).status,410);
+  assert.equal((await post("claim",peer)).status,409);
   assert.equal((await post("poll",peer)).status,202);
   assert.equal((await post("approve",peer,{"X-RA-Peer":peer})).status,409);
   assert.equal((await post("approve",host,{"X-RA-Peer":rnd()})).status,409);
@@ -60,5 +60,29 @@ export async function checkDesktop(mf,call,base) {
   code=(await (await post("new",host)).json()).code;
   assert.equal((await post("cancel",host)).status,200);
   assert.equal((await post("poll",host)).status,410);
+  // One login, two role identities. Listing, manual entry and revocation
+  // must still require identity separation and explicit approval.
+  keys[peer]=keys[host];
+  code=(await (await post("new",host)).json()).code;
+  assert.equal((await post("claim",peer)).status,200);
+  assert.equal((await post("cancel",peer,{"X-RA-Session":rnd()})).status,410);
+  assert.equal((await post("cancel",peer)).status,200);
+  assert.equal((await post("poll",host)).status,410);
+  code=(await (await post("new",host)).json()).code;
+  assert.deepEqual((await (await post("list",peer)).json()).hosts,[{name:names[host],code}]);
+  assert.equal((await post("claim",host)).status,422);
+  assert.equal((await post("claim",peer,{"X-RA-Session":secrets[host]})).status,422);
+  assert.equal((await post("claim",peer)).status,200);
+  assert.equal((await post("poll",peer)).status,202);
+  assert.equal((await post("approve",peer,{"X-RA-Peer":peer})).status,409);
+  assert.equal((await post("approve",host,{"X-RA-Peer":peer})).status,200);
+  assert.equal((await post("cancel",peer)).status,409);
+  const localHost=await (await post("poll",host)).json();
+  const localController=await (await post("poll",peer)).json();
+  assert.equal(localHost.peer,peer);
+  assert.equal(localController.peer,host);
+  assert.notEqual(localController.token,localHost.token);
+  assert.deepEqual(await (await rooms()).json(),[localHost.token.split(".")[1]]);
   await call("revoke_pairing",{device:names[host]});
+  assert.deepEqual(await (await rooms()).json(),[]);
 }

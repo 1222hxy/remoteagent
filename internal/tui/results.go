@@ -66,6 +66,9 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 			m.platform = ""
 		}
 		m.print("%s", m.fault(r.Error))
+		if q.Call.Op == "probe" && m.unified {
+			m.print("%s", m.Text("  请确认被控端已启动。输入 /info 重试，或 /pair 选择其他设备。", "  Check that the host is running. Use /info to retry or /pair to select another device."))
+		}
 		if q.Call.Op == "start" {
 			m.receiptHint(q)
 		}
