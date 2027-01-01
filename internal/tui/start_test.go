@@ -91,7 +91,7 @@ func TestLegacyConsole(t *testing.T) {
 			return p.OK(map[string]string{"os": "windows", "id": "pin"})
 		case "start":
 			started++
-			if q.Call.Args[len(q.Call.Args)-1] != "hostname" || q.Pin != "pin" {
+			if q.Call.Args[len(q.Call.Args)-1] != psUTF8+"hostname" || q.Pin != "pin" {
 				t.Fatal(q)
 			}
 			return p.Response{Status: &p.Status{TaskID: id, State: "running"}}

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -27,7 +26,7 @@ type preference struct {
 func loadPreference(path string, lang Language, lineMode bool) preference {
 	if lang != "" || lineMode {
 		if lang == "" {
-			lang = English
+			lang = Chinese
 		}
 		return preference{lang, lineMode}
 	}
@@ -41,6 +40,7 @@ func loadPreference(path string, lang Language, lineMode bool) preference {
 func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, send sender, host HostRunner, update UpdateFunc) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer consoleSession()()
 	path := filepath.Join(dir, "tui.json")
 	pref := loadPreference(path, lang, lineMode)
 	vt := supportsVT()
@@ -61,9 +61,6 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 	}
 	if host != nil && pref.Language == "" {
 		pref.Language = Chinese
-		if !vt {
-			pref.Language = English
-		}
 	}
 	choose := pref.Language == ""
 	var notice string
@@ -94,7 +91,7 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 			if account, err := cloud.LoadAccount(dir); err == nil {
 				login = t("云端账户  ", "Cloud account   ") + account.Name
 			}
-			home := picker{title: t("选择这台电脑的角色", "Choose this computer's role"), labels: []string{
+			home := picker{home: true, title: t("选择这台电脑的角色", "Choose this computer's role"), labels: []string{
 				t("连接设备    主控端 · 选择设备或输入连接码", "Connect        Select a device or enter its code"),
 				t("允许连接    被控端 · 等待主控或启动 ChatGPT MCP", "Allow access   Wait for a controller or start ChatGPT MCP"),
 				t("语言与兼容模式 / Language", "Language and console mode"),
@@ -145,7 +142,8 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 				return nil
 			}
 		}
-		m := newModel(ctx, name, pref.Language, send)
+		sessionCtx, leave := context.WithCancel(ctx)
+		m := newModel(sessionCtx, name, pref.Language, send)
 		m.unified = host != nil
 		if notice != "" {
 			m.print("%s", notice)
@@ -155,8 +153,9 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 		if simple {
 			err = m.runLines(os.Stdin, os.Stdout)
 		} else {
-			_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithAltScreen()).Run()
+			_, err = tea.NewProgram(m, tea.WithContext(sessionCtx), tea.WithAltScreen()).Run()
 		}
+		leave()
 		if err != nil {
 			return err
 		}
@@ -166,6 +165,9 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 			choose = true
 		case m.back:
 			atHome = true
+		case m.devicesBack:
+			name, notice = w.controllerMenu(send)
+			atHome = name == ""
 		case m.pair:
 			if next, msg := w.controllerMenu(send); next != "" || msg != "" {
 				if next != "" {
@@ -191,7 +193,7 @@ type picker struct {
 	title, note          string
 	labels               []string
 	refresh              func() string
-	pages                bool
+	home, pages          bool
 	page                 int
 }
 
@@ -202,6 +204,7 @@ var choices = []struct {
 	{"中文 (Chinese)", preference{Chinese, false}},
 	{"English (ASCII)", preference{English, false}},
 	{"English (legacy console, no ANSI)", preference{English, true}},
+	{"中文（逐行兼容模式）", preference{Chinese, true}},
 }
 
 func pick(ctx context.Context, current preference, vt bool) (preference, error) {
@@ -214,7 +217,7 @@ func pick(ctx context.Context, current preference, vt bool) (preference, error) 
 	}
 	if !vt || current.Plain {
 		p.title = "Language / Console mode"
-		p.labels[0] = "Chinese"
+		p.labels[0] = "中文 (Chinese)"
 		p.note = "Change later with /lang"
 		if !vt {
 			p.note = "Full screen unavailable. Using line mode."
@@ -249,20 +252,23 @@ func (m *picker) run(ctx context.Context, simple bool) (int, error) {
 			stop := m.watchNote(ctx, os.Stdout)
 			defer stop()
 		}
-		in := bufio.NewScanner(os.Stdin)
+		w := wizard{ctx: ctx, simple: true}
 		for ctx.Err() == nil {
 			if len(m.labels) == 1 {
 				fmt.Print("1 / Q > ")
 			} else {
 				fmt.Printf("1-%d / Q > ", len(m.labels))
 			}
-			if !in.Scan() {
-				if err := in.Err(); err != nil {
-					return -1, err
-				}
-				return -1, io.EOF
+			v, ok, err := w.input("", "", visibleText)
+			if err != nil {
+				return -1, err
 			}
-			v := strings.TrimSpace(in.Text())
+			if !ok {
+				if m.home {
+					continue
+				}
+				return -1, nil
+			}
 			if strings.EqualFold(v, "q") {
 				return -1, nil
 			}
@@ -333,7 +339,13 @@ func (m *picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		n := len(m.labels)
 		switch key := v.String(); key {
-		case "esc", "ctrl+c", "q", "Q":
+		case "esc", "ctrl+c":
+			if m.home {
+				m.index = 0
+				return m, nil
+			}
+			return m, tea.Quit
+		case "q", "Q":
 			return m, tea.Quit
 		case "up":
 			m.index = (m.index + n - 1) % n
@@ -385,7 +397,13 @@ func (m *picker) View() string {
 	rows = append(rows, row(""), border(""))
 	help := " Up/Down + Enter  |  Esc / Q"
 	if !ascii(m.title) {
-		help = " ↑↓ 选择   回车确定   数字直达   Esc 返回"
+		help = " ↑↓ 选择   回车确定   数字直达   Esc / Ctrl+C 返回"
+	}
+	if m.home {
+		help = " Up/Down select   Enter confirm   Q quit"
+		if !ascii(m.title) {
+			help = " ↑↓ 选择   回车确定   数字直达   Q 退出"
+		}
 	}
 	if m.pages {
 		help += "  |  PgUp/Dn"

@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/term"
-
 	"remoteagent/internal/cloud"
 	"remoteagent/internal/config"
 	"remoteagent/internal/credential"
@@ -147,12 +145,16 @@ func (w wizard) hostPlan() (HostPlan, error) {
 	}
 	h.Endpoint = addr
 	if h.Kind == "mcp" {
-		h.Name = ask(t("设备别名", "Device name"))
+		h.Name = w.ask(t("设备别名", "Device name"))
 		if h.Name == "" {
 			return HostPlan{}, nil
 		}
 	} else {
-		h.Controller = ask(t("主控指纹（主控端 /id，仅有一台已授权主控可留空）", "Controller fingerprint (/id). Blank only for one approved controller"))
+		var ok bool
+		h.Controller, ok, err = w.input(t("主控指纹", "Controller fingerprint"), t("主控端输入 /id 查看。仅有一台已授权主控时可留空。", "Use /id on the controller. Leave blank for a single authorized controller."), visibleText)
+		if err != nil || !ok {
+			return HostPlan{}, err
+		}
 	}
 	if !h.valid() {
 		return HostPlan{}, errors.New(t("设备名、监听地址或主控指纹无效", "Invalid device name, listener or controller fingerprint"))
@@ -214,22 +216,24 @@ func (w wizard) signIn(fresh bool) (cloud.Account, error) {
 		}
 	}
 	t := w.Text
-	fmt.Println(t("在 ChatGPT 中发送「@RemoteAgent 生成配对码」。每台电脑各用一个码，三分钟内有效。", "Ask @RemoteAgent in ChatGPT for a pairing code. One per device, valid for three minutes."))
-	fmt.Println(t("登录会记住此设备，主控、被控和 MCP 共用。仅在选择 MCP 后允许 ChatGPT 完全控制。", "This login is shared across roles. Only starting MCP grants ChatGPT full control."))
-	fmt.Println(w.saveNotice())
+	note := t("在 ChatGPT 中发送「@RemoteAgent 生成配对码」。每台电脑各用一个码，三分钟内有效。", "Ask @RemoteAgent in ChatGPT for a pairing code. One per computer, valid for three minutes.") + "\n" + t("主控、被控和 MCP 共用这次登录。启动 MCP 前，ChatGPT 不能控制本机。", "All roles share this login. ChatGPT control requires starting MCP.") + "\n" + w.saveNotice()
+	var problem string
 	for w.ctx.Err() == nil {
-		fmt.Print(t("六位登录码（不回显，回车取消） > ", "Login code (hidden, blank to cancel) > "))
-		raw, e := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Println()
-		if e != nil || len(raw) == 0 {
-			return cloud.Account{}, e
+		code, ok, err := w.input(t("登录这台电脑    ChatGPT 六位登录码", "Sign in    Six-digit ChatGPT code"), problem+note, shortCode)
+		if err != nil || !ok || code == "" {
+			return cloud.Account{}, err
 		}
-		a, e := cloud.Login(w.ctx, w.dir, strings.TrimSpace(string(raw)))
-		if errors.Is(e, cloud.ErrPairCode) {
-			fmt.Println(t("登录码无效或已过期", "Invalid or expired login code"))
+		var a cloud.Account
+		err = w.progress(t("正在登录…", "Signing in..."), func(ctx context.Context) error {
+			var e error
+			a, e = cloud.Login(ctx, w.dir, code)
+			return e
+		})
+		if errors.Is(err, cloud.ErrPairCode) {
+			problem = t("登录码无效或已过期，请重新获取。\n", "Invalid or expired login code. Request a new one.\n")
 			continue
 		}
-		return a, e
+		return a, err
 	}
 	return cloud.Account{}, w.ctx.Err()
 }

@@ -250,7 +250,15 @@ func (r *Router) Status(ctx context.Context) p.Response {
 // Heartbeat re-evaluates direct paths even while a relay is in use. Reuse
 // the successful probe's response for the manager's activity check.
 func (r *Router) Heartbeat(ctx context.Context) p.Response {
-	chosen, _ := r.choose(ctx, heartbeat, nil)
+	chosen, paths := r.choose(ctx, heartbeat, nil)
+	// Report only the winning leg, excluding other path timeouts.
+	for i := range paths {
+		if paths[i].client == chosen.client && chosen.client != nil {
+			ms := paths[i].Latency
+			chosen.reply.LatencyMS = &ms
+			break
+		}
+	}
 	return chosen.reply
 }
 

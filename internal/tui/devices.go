@@ -185,7 +185,7 @@ func (m *devicePage) View() string {
 		}
 		rows = append(rows, " "+s)
 	}
-	rows = append(rows, line, muted.Render(t(" ↑↓ 选择   回车确定   数字直达   R 刷新   Esc 返回", " Up/Down select   Enter confirm   R refresh   Esc back")))
+	rows = append(rows, line, muted.Render(t(" ↑↓ 选择   回车确定   数字直达   R 刷新   Esc / Ctrl+C 返回", " Up/Down select   Enter confirm   R refresh   Esc back")))
 	for i, s := range rows {
 		rows[i] = ansi.Truncate(s, w, "")
 	}

@@ -66,7 +66,7 @@ func (m *model) shell() string {
 func (m *model) prompt() []string {
 	rule := muted.Render(strings.Repeat(m.Text("─", "-"), m.width-1))
 	if m.busy != "" {
-		return []string{rule, " " + accent.Render(m.Text("✻ ", "* ")) + m.busy, rule, muted.Render(m.Text(" Esc 停止等待，不终止远端进程", " Esc stops waiting. The remote process can keep running."))}
+		return []string{rule, " " + accent.Render(m.Text("✻ ", "* ")) + m.busy, rule, muted.Render(m.Text(" Ctrl+C / Esc 停止等待，远端任务继续运行", " Ctrl+C / Esc stop waiting. Remote tasks may keep running."))}
 	}
 	rows := []string{rule, " " + m.input.View(), rule}
 	options := m.options()
@@ -85,9 +85,12 @@ func (m *model) prompt() []string {
 		}
 		return append(rows, muted.Render(fmt.Sprintf(m.Text(" %d/%d  ↑↓ 选择  Enter 确定  Tab 补全  Esc 取消", " %d/%d  Up/Down select  Enter accept  Tab complete  Esc cancel"), m.selected+1, n)))
 	}
-	hint := m.Text("/ 命令   ↑↓ 历史   PgUp/PgDn 翻页   Ctrl+C 退出", "/ commands   Up/Down history   PgUp/PgDn scroll   Ctrl+C quit")
+	hint := m.Text("/ 命令   ↑↓ 历史   PgUp/PgDn 翻页   /exit 退出", "/ commands   Up/Down history   PgUp/PgDn scroll   /exit quit")
 	if m.unified {
-		hint = m.Text("/ 命令   /pair 选择设备   /route 查看线路   Esc 返回首页", "/ commands   /pair devices   /route paths   Esc home")
+		hint = m.Text("/ 操作   ↑↓ 历史   /route 线路   Ctrl+C 取消   Esc 设备列表", "/ commands   Up/Down history   /route paths   Ctrl+C cancel   Esc devices")
+	}
+	if m.feedback != "" {
+		hint = m.feedback
 	}
 	if m.scroll > 0 {
 		hint = m.Text("PgDn 返回最新输出", "PgDn for newer output")
@@ -127,7 +130,10 @@ func (m *model) View() string {
 	room := m.height - len(bottom)
 	title := accent.Render(m.Text(" ✻ RemoteAgent", " * RemoteAgent"))
 	if m.platform != "" {
-		title += green.Render(m.Text("  ● ", "  * ")) + m.target.Name + muted.Render(m.Text("  ·  ", "  |  ")+m.shell()+m.Text("  ·  ", "  |  ")+plain(m.route))
+		sep := m.Text("  ·  ", "  |  ")
+		title += green.Render(m.Text("  ● ", "  * ")+m.health.latency) + "  " + m.target.Name + muted.Render(sep+plain(m.route)+sep+m.shell())
+	} else if m.target.Name != "" && m.health.offline {
+		title += accent.Render(m.Text("  ○ 已断开  ", "  ! Disconnected  ")+m.target.Name) + muted.Render(m.Text("  /info 重试", "  /info retry"))
 	} else if m.target.Name != "" {
 		title += accent.Render(m.Text("  ○ ", "  ? ")+m.target.Name) + muted.Render(m.Text("  /info 重新核验", "  /info to verify again"))
 	} else {

@@ -163,7 +163,7 @@ func TestVerifiedSelectionAndExecution(t *testing.T) {
 	}
 	m.set("hostname")
 	m.send = func(ctx context.Context, q control.Command) p.Response {
-		if !slices.Equal(q.Call.Args, []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "hostname"}) {
+		if !slices.Equal(q.Call.Args, []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psUTF8 + "hostname"}) {
 			t.Fatal(q.Call.Args)
 		}
 		return p.Uncertain(q.Call.RequestID)

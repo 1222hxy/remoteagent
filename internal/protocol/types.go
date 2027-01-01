@@ -154,6 +154,7 @@ type Response struct {
 	Device    string `json:"device,omitempty"`
 	Route     string `json:"route,omitempty"`
 	Mode      string `json:"mode,omitempty"`
+	LatencyMS *int64 `json:"latency_ms,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
 	*Status
 	Data  json.RawMessage `json:"data,omitempty"`

@@ -39,8 +39,12 @@ func (m *model) routeLabel(kind, mode string) string {
 }
 
 func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
-	if r.Error == nil && r.Route != "" && r.Mode != "" {
-		m.route = m.routeLabel(r.Route, r.Mode)
+	if r.Error == nil && r.Route != "" && r.Mode != "" && m.platform != "" {
+		if route := m.routeLabel(r.Route, r.Mode); route != m.route {
+			m.route = route
+			m.health.latency = ""
+			m.health.epoch++
+		}
 	}
 	if q.Action == "route-status" {
 		var paths []routing.Path
@@ -51,9 +55,11 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 					state = "Offline"
 				}
 				if path.Online {
-					state = fmt.Sprintf("%d ms", path.Latency)
+					state = latencyText(path.Latency)
 				}
-				if path.Active {
+				if path.Active && path.Online {
+					m.health.epoch++
+					m.health.latency = state
 					m.route = m.routeLabel(path.Kind, path.Mode)
 					state += m.Text(" · 当前", " | active")
 				}
@@ -62,14 +68,17 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 		}
 	}
 	if r.Error != nil {
-		if r.Error.Code == p.Conflict || r.Error.Code == p.Denied {
-			m.platform = ""
+		if q.Action == "remote" || q.Action == "route-status" {
+			switch r.Error.Code {
+			case p.Unreachable, p.Unknown, p.Conflict, p.Denied, p.Timeout:
+				m.disconnect()
+			}
 		}
 		m.print("%s", m.fault(r.Error))
 		if q.Call.Op == "probe" && m.unified {
 			m.print("%s", m.Text("  请确认被控端已启动。输入 /info 重试，或 /pair 选择其他设备。", "  Check that the host is running. Use /info to retry or /pair to select another device."))
 		}
-		if q.Call.Op == "start" {
+		if q.Call.Op == "start" && r.Error.Code == p.Unknown {
 			m.receiptHint(q)
 		}
 		if q.Call.Op == "read" {
@@ -93,6 +102,7 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 		m.devices = list.Devices
 		if q.Value != "" || len(m.devices) == 0 {
 			m.platform, m.route = "", ""
+			m.health = healthState{epoch: m.health.epoch + 1, started: m.health.started}
 			m.target = config.Device{}
 			m.history, m.jobs = nil, nil
 			m.input.Placeholder = m.Text("输入 / 查看命令", "Type / for commands")
@@ -116,18 +126,19 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 	}
 	switch q.Call.Op {
 	case "probe":
-		var info struct {
-			ID, Hostname, OS, Arch string
-			Version                string `json:"host_version"`
-		}
-		if json.Unmarshal(r.Data, &info) != nil || info.ID != q.Pin || (info.OS != "windows" && info.OS != "linux") {
+		info, ok := m.verified(q, r)
+		if !ok {
 			m.print("%s", m.Text("× 无法核对目标指纹或系统，请用 /devices 重新选择", "! Could not verify the fingerprint or OS. Select again with /devices."))
 			return nil
 		}
-		m.platform = info.OS
-		m.route = m.routeLabel(r.Route, r.Mode)
-		m.input.Placeholder = m.Text("输入远端命令，或按 / 查看操作", "Enter a remote command or type / for options")
-		m.print(m.Text("● %s  ·  %s  ·  %s/%s  ·  v%s  ·  %s\n  %s", "* %s  |  %s  |  %s/%s  |  v%s  |  %s\n  %s"), q.Device, info.Hostname, info.OS, info.Arch, info.Version, m.route, info.ID)
+		m.print(m.Text("已连接  %s  ·  %s/%s  ·  v%s", "Connected  %s  |  %s/%s  |  v%s"), info.Hostname, info.OS, info.Arch, info.Version)
+		if m.lineMode {
+			m.print("  %s  %s", m.route, m.health.latency)
+		}
+		if m.detail {
+			m.print(m.Text("  被控端指纹  %s", "  Host fingerprint  %s"), info.ID)
+		}
+		m.detail = false
 	case "tools":
 		m.system(r.Data)
 	case "list":
@@ -160,7 +171,9 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 			m.receiptHint(q)
 			return nil
 		}
-		m.print(m.Text("  任务 %s  ·  %s/%s", "  Task %s  |  %s/%s"), r.TaskID, r.Route, r.Mode)
+		if m.lineMode {
+			m.print(m.Text("  任务 %s", "  Task %s"), r.TaskID)
+		}
 		m.jobs = append(m.jobs, *r.Status)
 		if len(m.jobs) > 256 {
 			m.jobs = m.jobs[len(m.jobs)-256:]
@@ -182,6 +195,16 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 		for _, c := range r.Chunks {
 			output.Write(c.Data)
 		}
+		if q.Call.Offset == 0 {
+			m.outputTail = ""
+			m.unknownCommand = false
+		}
+		if m.platform == "windows" && !m.unknownCommand {
+			const marker = "CommandNotFoundException"
+			sample := m.outputTail + output.String()
+			m.unknownCommand = strings.Contains(sample, marker)
+			m.outputTail = sample[max(0, len(sample)-len(marker)):]
+		}
 		m.appendText(output.String())
 		if !r.Done() || r.NextOffset < r.EndOffset {
 			return m.follow(q.Call.ID, r.NextOffset)
@@ -191,7 +214,16 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 				m.jobs[i].State = r.State
 			}
 		}
-		m.print(m.Text("  └ %s  ·  %s", "  +- %s  |  %s"), m.status(*r.Status), q.Call.ID)
+		if m.lineMode {
+			m.print("  +- %s  |  %s", m.status(*r.Status), q.Call.ID)
+		} else if r.State == "exited" && r.ExitCode != nil && *r.ExitCode == 0 {
+			m.print("%s", m.Text("  ✓ 完成", "  OK"))
+		} else {
+			m.print("  %s", m.status(*r.Status))
+			if m.unknownCommand {
+				m.print("%s", m.Text("  PowerShell 找不到此命令。试试 hostname，或按 / 查看菜单。", "  PowerShell could not find that command. Try hostname or press / for the menu."))
+			}
+		}
 	}
 	return nil
 }

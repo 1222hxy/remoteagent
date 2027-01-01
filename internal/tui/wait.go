@@ -14,13 +14,13 @@ import (
 
 type waitPage struct {
 	Language
-	host         bool
-	owner, value string
-	remaining    int
-	width        int
-	deadline     time.Time
-	done         <-chan struct{}
-	cancelled    bool
+	host                 bool
+	owner, value, status string
+	remaining            int
+	width                int
+	deadline             time.Time
+	done                 <-chan struct{}
+	cancelled            bool
 }
 type waitFinished struct{}
 type secondTick time.Time
@@ -58,7 +58,9 @@ func (m *waitPage) View() string {
 	width := max(1, min(76, m.width-1))
 	rule := muted.Render(strings.Repeat(t("─", "-"), width))
 	var rows []string
-	if m.host {
+	if m.status != "" {
+		rows = []string{accent.Render(" " + m.status)}
+	} else if m.host {
 		rows = []string{
 			accent.Render(t(" 被控端    等待主控连接", " Host    Waiting for a controller")) + "    " + m.owner, rule, "",
 			t(" 在另一个窗口按 1，选择「本机测试」。", " In another window press 1 and select Local test."),
@@ -74,44 +76,46 @@ func (m *waitPage) View() string {
 			t(" 两边一致后，在被控窗口按 2 允许连接。", " If they match, press 2 in the host window to approve."),
 		}
 	}
-	rows = append(rows, "", rule, muted.Render(t(" Esc 取消并返回", " Esc to cancel and go back")))
+	rows = append(rows, "", rule, muted.Render(t(" Esc / Ctrl+C 取消并返回", " Esc / Ctrl+C to cancel and go back")))
 	for i, line := range rows {
 		rows[i] = ansi.Hardwrap(line, width, true)
 	}
 	return strings.Join(rows, "\n")
 }
 
+func (w wizard) progress(label string, fn func(context.Context) error) error {
+	return w.monitor(w.ctx, &waitPage{Language: w.Language, status: label, width: 80}, fn)
+}
+
 func (w wizard) waitScreen(host bool, owner string) cloud.WaitScreen {
 	return func(ctx context.Context, value string, poll func(context.Context) error) error {
 		deadline, _ := ctx.Deadline()
 		m := &waitPage{Language: w.Language, host: host, owner: owner, value: value, width: 80, deadline: deadline, remaining: max(0, int(time.Until(deadline).Seconds()))}
-		if w.simple {
-			if host {
-				fmt.Println(w.Text("被控端等待连接，另一窗口按 1 选择设备或输入连接码。三分钟内有效。", "Press 1 in another window and select this host or use the code within three minutes."))
-			} else {
-				fmt.Println(w.Text("请在被控窗口核对校验串，一致后按 2。", "Compare both screens and press 2 on the host if they match."))
-			}
-			fmt.Println(value)
-			return poll(ctx)
-		}
-		child, cancel := context.WithCancel(ctx)
-		defer cancel()
-		done := make(chan struct{})
-		m.done = done
-		var pollError error
-		go func() { defer close(done); pollError = poll(child) }()
-		_, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithAltScreen()).Run()
-		cancel()
-		<-done
-		switch {
-		case m.cancelled:
-			return errors.New(w.Text("已取消连接。", "Connection cancelled."))
-		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			return errors.New(w.Text("等待超时。请在被控端重新选择自动连接。", "Timed out. Restart Auto-connect on the host."))
-		case err != nil:
-			return err
-		default:
-			return pollError
-		}
+		return w.monitor(ctx, m, poll)
+	}
+}
+
+func (w wizard) monitor(ctx context.Context, m *waitPage, poll func(context.Context) error) error {
+	if w.simple {
+		fmt.Println(plain(m.View()))
+	}
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	m.done = done
+	var pollError error
+	go func() { defer close(done); pollError = poll(child) }()
+	err := runPage(ctx, m, w.simple)
+	cancel()
+	<-done
+	switch {
+	case m.cancelled:
+		return errors.New(w.Text("已取消连接。", "Connection cancelled."))
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return errors.New(w.Text("等待超时。请在被控端重新选择自动连接。", "Timed out. Restart Auto-connect on the host."))
+	case err != nil:
+		return err
+	default:
+		return pollError
 	}
 }

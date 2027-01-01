@@ -18,27 +18,31 @@ type sender func(context.Context, control.Command) p.Response
 
 type model struct {
 	Language
-	ctx                 context.Context
-	send                sender
-	input               textinput.Model
-	width, height       int
-	devices             []config.Device
-	jobs                []p.Status
-	target              config.Device
-	platform, route     string
-	selected, scroll    int
-	history             []string
-	pos                 int
-	draft               string
-	transcript          string
-	busy                string
-	cancel              context.CancelFunc
-	stopping            bool
-	lineMode            bool
-	changeLanguage      bool
-	unified, back, pair bool
-	routes              bool
-	initial             string
+	health                      healthState
+	unknownCommand              bool
+	outputTail                  string
+	ctx                         context.Context
+	send                        sender
+	input                       textinput.Model
+	width, height               int
+	devices                     []config.Device
+	jobs                        []p.Status
+	target                      config.Device
+	platform, route             string
+	selected, scroll            int
+	history                     []string
+	pos                         int
+	draft                       string
+	transcript                  string
+	busy                        string
+	cancel                      context.CancelFunc
+	stopping                    bool
+	lineMode                    bool
+	changeLanguage              bool
+	unified, back, pair         bool
+	routes, devicesBack, detail bool
+	feedback                    string
+	initial                     string
 }
 
 func newModel(ctx context.Context, name string, lang Language, send sender) *model {
@@ -62,14 +66,14 @@ func (m *model) Init() tea.Cmd {
 	return m.request(m.Text("读取设备", "Loading devices"), control.Command{Action: "devices", Value: m.initial})
 }
 
-// Only one request is outstanding. Cancellation waits for its receipt before
+// Only one foreground request is outstanding. Cancellation waits for its receipt before
 // accepting new input, especially when the command might have been submitted.
 func (m *model) request(label string, q control.Command) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancel, m.busy = cancel, label
 	return func() tea.Msg {
 		defer cancel()
-		return result{q, m.send(ctx, q)}
+		return perform(ctx, m.send, q)
 	}
 }
 
@@ -83,12 +87,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = max(1, v.Width), max(1, v.Height)
 		m.input.Width = max(1, m.width-6)
 		return m, nil
+	case healthTick:
+		return m, m.ping()
+	case healthReply:
+		if m.health.epoch == v.epoch && v.q.Pin == m.target.Pin && v.q.Device == m.target.Name {
+			m.verified(v.q, v.r)
+		}
+		return m, pingLater()
 	case result:
 		m.cancel()
 		m.busy, m.cancel = "", nil
 		if m.stopping {
 			m.stopping = false
-			m.print("%s", m.Text("○ 已停止本地等待，未发送远端终止请求。", "* Stopped waiting. No remote stop request was sent."))
+			if v.q.Call.Op == "probe" || v.q.Action == "devices" {
+				m.print("%s", m.Text("已取消核验。输入 /info 重试或 /pair 选择设备。", "Verification cancelled. Use /info or /pair."))
+			} else {
+				m.print("%s", m.Text("○ 已停止本地等待，未发送远端终止请求。", "* Stopped waiting. No remote stop request was sent."))
+			}
 			switch v.q.Call.Op {
 			case "read":
 				m.print(m.Text("  继续查看  /logs %s", "  Follow with /logs %s"), v.q.Call.ID)
@@ -101,8 +116,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		return m, m.receive(v.q, v.r)
+		next := m.receive(v.q, v.r)
+		if v.q.Call.Op == "probe" && !m.lineMode && !m.health.started && next == nil {
+			m.health.started = true
+			return m, pingLater()
+		}
+		return m, next
 	case tea.KeyMsg:
+		m.feedback = ""
 		switch v.Type {
 		case tea.KeyPgUp, tea.KeyPgDown:
 			page := max(1, m.height-10)
@@ -121,10 +142,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case m.input.Value() != "":
 				m.reset()
 			case v.Type == tea.KeyEsc && m.unified:
-				m.back = true
+				m.devicesBack = true
 				return m, tea.Quit
 			case v.Type == tea.KeyCtrlC:
-				return m, tea.Quit
+				m.scroll = 0
+				m.feedback = m.Text("没有正在等待的命令。按 / 查看操作，输入 /exit 退出。", "Nothing to cancel. Press / for commands or /exit to quit.")
 			}
 			return m, nil
 		}
@@ -168,8 +190,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 			}
-			if v.Type == tea.KeyEnter && line != "" {
-				return m, m.submit(line)
+			if v.Type == tea.KeyEnter {
+				if line != "" {
+					return m, m.submit(line)
+				}
+				m.set("/")
 			}
 			return m, nil
 		}
@@ -319,9 +344,15 @@ func (m *model) submit(line string) tea.Cmd {
 	if m.target.Name != "" && (line == "/info" || line == "/route") {
 		m.reset()
 		if line == "/info" {
+			m.detail = true
 			return m.probe()
 		}
 		return m.request(m.Text("测试通道", "Checking routes"), control.Command{Action: "route-status", Device: m.target.Name, Pin: m.target.Pin})
+	}
+	if m.platform == "" && m.health.offline {
+		m.print("%s", m.Text("已断开，命令未发送。输入 /info 重试，或 /pair 选择设备。", "Disconnected. Nothing sent. Use /info to retry or /pair to select a device."))
+		m.reset()
+		return nil
 	}
 	if m.platform == "" {
 		m.print("%s", m.Text("○ 请先用 /devices 选择并核验设备。", "* Use /devices to choose and verify a device first."))
@@ -353,15 +384,21 @@ func (m *model) submit(line string) tea.Cmd {
 }
 
 func (m *model) probe() tea.Cmd {
+	m.health.epoch++
+	m.health.latency = ""
 	m.platform, m.route = "", ""
 	m.input.Placeholder = m.Text("输入 / 查看命令", "Type / for commands")
 	return m.remote(m.Text("核验 ", "Verifying ")+m.target.Name, p.Request{Op: "probe"})
 }
 
+// Windows PowerShell uses the OEM code page for redirected output by
+// default. Set UTF-8 inside each new shell, leaving the user's console alone.
+const psUTF8 = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n"
+
 func (m *model) run(line string) tea.Cmd {
 	args := []string{"/bin/sh", "-c", line}
 	if m.platform == "windows" {
-		args = []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", line}
+		args = []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psUTF8 + line}
 	}
 	m.print(m.Text("❯ %s  ›  %s", "> %s  |  %s"), m.target.Name, line)
 	m.history = append(m.history, m.input.Value())
@@ -373,5 +410,5 @@ func (m *model) run(line string) tea.Cmd {
 }
 
 func (m *model) follow(id string, offset int64) tea.Cmd {
-	return m.remote(m.Text("跟随输出 ", "Following ")+id, p.Request{Op: "read", ID: id, Offset: offset, WaitMS: 1000})
+	return m.remote(m.Text("正在接收输出", "Reading output"), p.Request{Op: "read", ID: id, Offset: offset, WaitMS: 1000})
 }

@@ -1,11 +1,7 @@
 package tui
 
 import (
-	"fmt"
-	"os"
 	"strings"
-
-	"golang.org/x/term"
 
 	"remoteagent/internal/cloud"
 	"remoteagent/internal/config"
@@ -19,14 +15,15 @@ func (w wizard) pairSignedIn(send sender, choice deviceChoice) (string, string) 
 	t := w.Text
 	name, code := choice.name, choice.code
 	if choice.action == "code" {
-		fmt.Println(t("请使用被控窗口的连接码。ChatGPT 登录码仅在首页 5 使用。", "Use the host window's code. ChatGPT sign-in codes belong under 5 on the home screen."))
-		fmt.Print(t("6 位连接码（输入不回显，回车取消） > ", "Host code (hidden, blank to cancel) > "))
-		raw, e := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Println()
-		if e != nil || len(raw) == 0 {
+		var ok bool
+		var err error
+		code, ok, err = w.input(t("连接设备    六位连接码", "Connect    Six-digit host code"), t("输入被控窗口显示的数字。ChatGPT 登录码仅在首页 5 使用。", "Use the code shown on the host. ChatGPT codes are for sign-in under 5."), shortCode)
+		if err != nil {
+			return "", err.Error()
+		}
+		if !ok || code == "" {
 			return "", ""
 		}
-		code = strings.TrimSpace(string(raw))
 	}
 	res := cloud.ConnectDesktop(w.ctx, w.dir, name, code, cloud.Send(send), w.waitScreen(false, ""))
 	if res.Error != nil {
@@ -45,43 +42,36 @@ func (w wizard) pairManual(send sender) (string, string) {
 	if route.Kind == "" {
 		return "", ""
 	}
-	fmt.Println(t("配对新设备 | 留空返回", "Pair a device | Leave blank to cancel"))
+	note := plain(describeRoute(route))
 	if route.Relay != "" {
-		fmt.Println(t("请在被控端配置相同中转，主控指纹：", "Use the same relay on the host. Controller fingerprint:"))
 		res := send(w.ctx, control.Command{Action: "id"})
 		if res.Error != nil {
 			return "", w.fault(res.Error)
 		}
-		fmt.Println(strings.Trim(string(res.Data), "\""))
+		note += "\n" + t("请在被控端配置相同中转。主控指纹", "Use the same relay on the host. Controller fingerprint") + "\n" + strings.Trim(string(res.Data), "\"")
 	}
-	name := ask(t("设备别名 (如 build-box)", "Device alias (e.g. build-box)"))
+	name, _, e := w.input(t("设备别名 (如 build-box)", "Device alias (e.g. build-box)"), note, visibleText)
+	if e != nil {
+		return "", e.Error()
+	}
 	if name == "" {
 		return "", ""
 	}
 	if !config.ValidName(name) {
 		return "", t("设备别名无效", "Invalid device alias")
 	}
-	fmt.Print(t("粘贴完整配对码 (不回显) > ", "Paste the complete pairing code (hidden) > "))
-	// A narrow console may insert line breaks when copying the displayed code.
-	var code string
-	for {
-		raw, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Println()
-		if err != nil || len(raw) == 0 {
-			return "", ""
-		}
-		code += strings.Join(strings.Fields(string(raw)), "")
-		if !strings.HasPrefix(code, "RA1.") || len(code) >= len("RA1.")+64+1+32 {
-			break
-		}
-		fmt.Print(t("请继续粘贴剩余部分，留空取消 > ", "Paste the rest of the code or leave blank to cancel > "))
+	code, ok, e := w.input(t("粘贴完整配对码", "Paste the complete pairing code"), note, longCode)
+	if e != nil {
+		return "", e.Error()
+	}
+	if !ok || code == "" {
+		return "", ""
 	}
 	pin, _, err := identity.ParseCode(code)
 	if err != nil {
 		return "", t("请重新选择「手动连接」，粘贴被控端显示的完整配对码。", "Choose Manual and paste the complete host pairing code.")
 	}
-	fmt.Printf("%s  |  %s\n%s\n", name, plain(describeRoute(route)), pin)
-	if !strings.EqualFold(ask(t("核对指纹后确认配对 [y/N]", "Verify the fingerprint and pair [y/N]")), "y") {
+	if w.choose(t("核对被控端指纹", "Verify the host fingerprint"), []string{t("取消", "Cancel"), t("指纹一致，确认配对", "Fingerprints match, pair")}, name+"  |  "+plain(describeRoute(route))+"\n"+pin) != 1 {
 		return "", ""
 	}
 	if route.Relay != "" {

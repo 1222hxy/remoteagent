@@ -1,15 +1,10 @@
 package tui
 
 import (
-	"bufio"
 	"context"
 	"errors"
-	"fmt"
-	"os"
 	"runtime"
 	"strings"
-
-	"golang.org/x/term"
 
 	"remoteagent/internal/config"
 	"remoteagent/internal/credential"
@@ -35,15 +30,6 @@ func (w wizard) choose(title string, labels []string, note string) int {
 	return i
 }
 
-func ask(prompt string) string {
-	fmt.Print(prompt + " > ")
-	input := bufio.NewScanner(os.Stdin)
-	if !input.Scan() {
-		return ""
-	}
-	return strings.TrimSpace(input.Text())
-}
-
 func (w wizard) saveNotice() string {
 	if runtime.GOOS == "windows" {
 		return w.Text("令牌使用当前 Windows 用户的 DPAPI 加密保存。", "Tokens are encrypted with Windows DPAPI for this user.")
@@ -52,13 +38,13 @@ func (w wizard) saveNotice() string {
 }
 
 func (w wizard) secret(label string) (string, error) {
-	fmt.Print(label + w.Text("（输入不回显） > ", " (hidden) > "))
-	raw, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Println()
+	token, ok, err := w.input(label, w.saveNotice(), secretText)
 	if err != nil {
 		return "", err
 	}
-	token := strings.TrimSpace(string(raw))
+	if !ok || token == "" {
+		return "", errors.New(w.Text("已取消", "Canceled"))
+	}
 	if !p.ValidRelayToken(token) {
 		return "", errors.New(w.Text("令牌无效，需 32 到 4096 字节的 Bearer 令牌。", "Invalid bearer token. Expected 32 to 4096 bytes."))
 	}
@@ -78,7 +64,7 @@ func (w wizard) endpoint(kind string) (string, error) {
 	if kind == "ssh" {
 		label = w.Text("SSH 中转别名", "SSH relay alias") + " (ssh://relay)"
 	}
-	addr := ask(kind + " | " + label)
+	addr := w.ask(kind + " | " + label)
 	if addr == "" {
 		return "", nil
 	}
@@ -112,7 +98,7 @@ func (w wizard) controllerToken(r *config.Route, pin string) error {
 		r.TokenEnv, err = credential.Save(w.dir, credential.Scope("controller", r.Kind, r.Relay, pin), token)
 		return err
 	case 1:
-		ref := ask(t("变量名，如 RA_BOX_API", "Variable name, e.g. RA_BOX_API"))
+		ref := w.ask(t("变量名，如 RA_BOX_API", "Variable name, e.g. RA_BOX_API"))
 		if ref == "" || credential.Saved(ref) {
 			return errors.New(t("无效变量名", "Invalid variable name"))
 		}
@@ -161,7 +147,7 @@ func (w wizard) controllerRoute() (config.Route, error) {
 		if r.Kind == "ssh" {
 			prompt = t("目标机 SSH 别名", "Host SSH alias") + " (ssh://target)"
 		}
-		r.Address = ask(prompt)
+		r.Address = w.ask(prompt)
 		if r.Address == "" {
 			return config.Route{}, nil
 		}
