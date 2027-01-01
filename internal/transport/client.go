@@ -22,6 +22,7 @@ import (
 )
 
 type Client struct {
+	lan    *atomic.Pointer[string]
 	route  config.Route
 	client *http.Client
 	ep     *endpoint
@@ -53,6 +54,8 @@ func NewClientIn(dir string, k *identity.Key, pin string, r config.Route) (*Clie
 		token := credential.Load(dir, credential.Scope("controller", r.Kind, r.Relay, pin), r.TokenEnv)
 		ep, setup = newEndpoint(r, pin, k.ID, token, false)
 	}
+	var lan atomic.Pointer[string]
+	lan.Store(&r.Address)
 	t := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			if setup != nil {
@@ -70,15 +73,44 @@ func NewClientIn(dir string, k *identity.Key, pin string, r config.Route) (*Clie
 			if r.Kind == "ssh" {
 				return sshService(ctx, r.Address, false)
 			}
+			if r.AutoLAN {
+				address := *lan.Load()
+				if !onLAN(address) {
+					return nil, errors.New("未发现同网段地址 / No shared LAN")
+				}
+				return (&net.Dialer{Timeout: 850 * time.Millisecond}).DialContext(ctx, "tcp", address)
+			}
 			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", r.Address)
 		},
 		DisableCompression: true, TLSClientConfig: k.ClientTLS(pin),
 		MaxIdleConnsPerHost: 4, MaxConnsPerHost: 12, IdleConnTimeout: 60 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second, MaxResponseHeaderBytes: 8192,
 	}
-	return &Client{route: r, client: &http.Client{Transport: t, CheckRedirect: noRedirect}, ep: ep}, nil
+	return &Client{lan: &lan, route: r, client: &http.Client{Transport: t, CheckRedirect: noRedirect}, ep: ep}, nil
 }
 func (c *Client) Close() { c.client.CloseIdleConnections(); c.ep.closeIdle() }
+
+func onLAN(address string) bool {
+	if !config.PrivateAddress(address) {
+		return false
+	}
+	host, _, _ := net.SplitHostPort(address)
+	ip := net.ParseIP(host)
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if network, ok := a.(*net.IPNet); ok && network.IP.IsPrivate() && network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) LAN() (string, bool) { return *c.lan.Load(), c.route.AutoLAN }
+func (c *Client) UpdateLAN(address string) {
+	if c.route.AutoLAN && config.PrivateAddress(address) && *c.lan.Swap(&address) != address {
+		c.client.CloseIdleConnections()
+	}
+}
 
 func (c *Client) Call(ctx context.Context, q p.Request) (p.Response, error) {
 	q.Version = p.Version

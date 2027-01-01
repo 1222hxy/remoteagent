@@ -16,6 +16,7 @@ import (
 // The host runs in the foreground and is owned by this role selection.
 type HostRunner func(context.Context, HostPlan, func(HostInfo)) error
 type HostInfo struct {
+	LAN                  func() string
 	Latency              func() time.Duration
 	Activity             host.ActivitySource
 	Address, Fingerprint string
@@ -46,9 +47,24 @@ func (w wizard) hostConsole(start HostRunner) error {
 	state := t("正在连接", "Connecting")
 	var mu sync.RWMutex
 	var online bool
+	status := map[string]string{}
 	plan.Report = func(kind string, e error) {
 		mu.Lock()
 		defer mu.Unlock()
+		if plan.Desktop != nil {
+			s := t("已接入，等待主控或新连接", "Ready for connections")
+			if kind == "lan" {
+				s = t("监听中", "Listening")
+			}
+			if e != nil {
+				s = t("正在重试", "Retrying")
+			}
+			if transport.Rejected(e) {
+				s = t("凭据被拒绝，已停止重试", "Credentials rejected, stopped")
+			}
+			status[kind] = s
+			return
+		}
 		online = e == nil
 		switch {
 		case transport.Rejected(e):
@@ -77,6 +93,19 @@ func (w wizard) hostConsole(start HostRunner) error {
 		}
 		mu.RLock()
 		defer mu.RUnlock()
+		if plan.Desktop != nil {
+			line := func(kind string) string {
+				if s := status[kind]; s != "" {
+					return s
+				}
+				return t("连接中", "Connecting")
+			}
+			s := t("云端中转  ", "Cloud relay  ") + line("workers") + "\n"
+			if _, ok := status["webapi"]; ok {
+				s += t("甲骨文中转  ", "Oracle relay  ") + line("webapi") + "\n"
+			}
+			return s + t("实际使用路径请在主控端查看 /route", "Check /route on the controller for the active path") + "\n"
+		}
 		s := plan.Kind + " | " + plan.Endpoint + " | " + state + "\n"
 		if plan.Kind == "mcp" {
 			s += plan.Name + " | " + t("完全控制", "Full control") + "\nChatGPT: " + strings.TrimSuffix(plan.Endpoint, "/") + "/mcp\n"
@@ -137,11 +166,24 @@ func hostPanel(ctx context.Context, lang Language, simple bool, info HostInfo, k
 		}, refresh: func() string {
 			return details() + fmt.Sprintf(t("当前设备指纹\n%s\n已授权 %d 台主控。配对授予当前账户的完整 Shell 权限。", "Host fingerprint\n%s\n%d authorized. Pairing grants full shell access as this user."), info.Fingerprint, len(info.Peers()))
 		}}
+		if kind == "auto" {
+			panel.labels = []string{t("查看已授权的主控", "Show authorized controllers"), t("停止被控端并返回", "Stop host and go back")}
+			panel.refresh = func() string {
+				addr := info.LAN()
+				if addr == "" {
+					addr = t("暂无可用监听地址，使用中转", "No LAN listener, using relay")
+				}
+				return t("局域网  ", "LAN  ") + addr + "\n" + details()
+			}
+		}
 		if kind == "mcp" {
 			panel.labels = []string{t("停止 MCP 并返回", "Stop MCP and go back")}
 			panel.refresh = details
 		}
 		action, err := panel.run(ctx, simple)
+		if kind == "auto" && action >= 0 {
+			action++
+		}
 		if kind == "mcp" {
 			action = 2
 		}

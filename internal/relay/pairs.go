@@ -3,7 +3,10 @@ package relay
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -20,6 +23,9 @@ import (
 // session. It has no dialer, no upstream URL and no store of pending operations.
 type Pairs struct {
 	host, controller string
+	signingKey       string
+	rooms            map[string]bool
+	until            time.Time
 	mu               sync.Mutex
 	waiting          map[*offer]struct{}
 	live             map[string]*participant
@@ -54,6 +60,27 @@ func NewPairs(controllerToken, hostToken string) (*Pairs, error) {
 	return &Pairs{host: "Bearer " + hostToken, controller: "Bearer " + controllerToken, waiting: make(map[*offer]struct{}), live: make(map[string]*participant)}, nil
 }
 
+// NewScopedPairs accepts only role- and room-specific tickets issued by
+// the pairing service. The signing key itself is never a bearer credential.
+func NewScopedPairs(key string) (*Pairs, error) {
+	if !p.ValidRelayToken(key) {
+		return nil, errors.New("invalid RA_TICKET_KEY")
+	}
+	return &Pairs{signingKey: key, waiting: make(map[*offer]struct{}), live: make(map[string]*participant)}, nil
+}
+
+func (s *Pairs) expected(role, pair string) string {
+	if s.signingKey != "" {
+		mac := hmac.New(sha256.New, []byte(s.signingKey))
+		mac.Write([]byte("ra3/" + role + "/" + pair))
+		return "Bearer ra3." + pair + "." + hex.EncodeToString(mac.Sum(nil))
+	}
+	if role == "host" {
+		return s.host
+	}
+	return s.controller
+}
+
 var pairID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func (s *Pairs) Close() error {
@@ -81,7 +108,7 @@ func (s *Pairs) Close() error {
 func (s *Pairs) wait(ctx context.Context, pair string) (*participant, int) {
 	o := &offer{pair, ctx, make(chan *participant, 1)}
 	s.mu.Lock()
-	if s.closed || len(s.waiting) >= pairLimit {
+	if s.closed || !s.permitted(pair) || len(s.waiting) >= pairLimit {
 		s.mu.Unlock()
 		return nil, http.StatusServiceUnavailable
 	}
@@ -113,7 +140,7 @@ func (s *Pairs) wait(ctx context.Context, pair string) (*participant, int) {
 func (s *Pairs) join(pair string) (*participant, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || len(s.live) >= 2*pairLimit {
+	if s.closed || !s.permitted(pair) || len(s.live) >= 2*pairLimit {
 		return nil, http.StatusServiceUnavailable
 	}
 	for o := range s.waiting {
@@ -158,10 +185,7 @@ func (s *Pairs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	role, pair, action := r.Header.Get("X-RA-Role"), r.Header.Get("X-RA-Pair"), r.Header.Get("X-RA-Action")
-	expected := s.controller
-	if role == "host" {
-		expected = s.host
-	}
+	expected := s.expected(role, pair)
 	if (role != "controller" && role != "host") || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) != 1 {
 		w.WriteHeader(http.StatusUnauthorized)
 		return

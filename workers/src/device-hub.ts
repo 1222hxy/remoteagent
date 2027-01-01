@@ -1,3 +1,4 @@
+import { DesktopRegistry, type Keys } from "./pairing.ts";
 const namePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 export const writes = new Set(["run_command", "request_admin_pwsh", "stop_task", "write_file", "manage_file", "write_stdin", "download_file", "edit_file"]);
 const controlTools = new Set([...writes, "take_screenshot", "list_files", "read_file", "get_file_info", "search_files", "grep_files", "read_lines", "read_multiple_files", "directory_tree"]);
@@ -71,7 +72,9 @@ export class DeviceHub implements DurableObject {
   private readonly sql: SqlStorage;
   private readonly pending = new Map<string, Pending>();
 
-  constructor(state: DurableObjectState) {
+  private desktop: DesktopRegistry;
+  constructor(state: DurableObjectState, env: Keys) {
+    this.desktop = new DesktopRegistry(state,env);
     this.state = state;
     this.sql = state.storage.sql;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS known_devices (
@@ -142,6 +145,7 @@ export class DeviceHub implements DurableObject {
     if (!namePattern.test(name) || ![...this.sql.exec("SELECT 1 FROM device_keys WHERE name = ?", name)].length) {
       return Response.json(error("not_found", "未找到该设备的配对授权"));
     }
+    this.desktop.revoke(name);
     this.sql.exec("DELETE FROM device_keys WHERE name = ?", name);
     for (const ws of this.online(name)) this.disconnect(ws, 1008);
     return Response.json({ result: { device: name, revoked: true } });
@@ -151,9 +155,13 @@ export class DeviceHub implements DurableObject {
     return this.state.getWebSockets(name).filter(ws => ws.readyState === WebSocket.OPEN);
   }
 
+  alarm() {return this.desktop.alarm();}
+
   fetch(request: Request): Response | Promise<Response> {
     const path = new URL(request.url).pathname;
     if (request.method === "POST") {
+      if (path.startsWith("/v3/pair/")) return this.desktop.fetch(request);
+      if (path === "/rooms") return Response.json(this.desktop.rooms(),{headers:{"Cache-Control":"no-store"}});
       if (path === "/note") return this.annotate(request);
       if (path === "/issue") return this.issue();
       if (path === "/redeem") return this.redeem(request);
@@ -193,6 +201,7 @@ export class DeviceHub implements DurableObject {
         const { name, os, platform, arch, version, control } = ws.deserializeAttachment() as Device;
         known.set(name, { name, os, platform, arch, version, control: !!control, status: "online", last_seen: now, agent_version: version });
       }
+      const logins=[...this.sql.exec<{name:string}>("SELECT name FROM device_keys")].map(r=>r.name);
       const notes = new Map<string, string>();
       for (const row of this.sql.exec<{name: string; note: string}>("SELECT name, note FROM device_notes")) notes.set(row.name, row.note);
       const devices = [...known.values()].map(({version, ...d}) => ({
@@ -200,7 +209,7 @@ export class DeviceHub implements DurableObject {
         ...(d.status === "offline" ? { offline_seconds: Math.max(0, Math.floor((Date.now() - Date.parse(d.last_seen)) / 1000)) } : {}),
       }));
       devices.sort((a, b) => a.name.localeCompare(b.name));
-      return Response.json({ result: { devices } });
+      return Response.json({ result: { devices, signed_in_devices:logins } });
     }
     if (request.method === "POST" && path === "/call") return this.call(request);
     return new Response(null, { status: 404 });

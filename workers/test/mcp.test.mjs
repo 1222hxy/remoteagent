@@ -12,6 +12,7 @@ import { build } from "esbuild";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { convertV4MiniflareOptions, Miniflare, Response as MFResponse } from "miniflare";
 
+import { checkDesktop } from "./pairing.test.mjs";
 const audience = "remoteagent-local-test";
 const issuer = "https://demo.cloudflareaccess.com";
 const deviceToken = "d".repeat(32);
@@ -49,7 +50,8 @@ before(async () => {
       compatibilityDate: "2026-12-01", compatibilityFlags: ["nodejs_compat"],
       bindings: {
         ACCESS_TEAM: "demo", ACCESS_AUD: audience, MCP_HOST_TOKEN: deviceToken,
-        HOST_TOKEN: "h".repeat(32), ACCESS_TOKEN: "a".repeat(32),
+        HOST_TOKEN: "h".repeat(32), ACCESS_TOKEN: "a".repeat(32), OWNER_ONLY:"true",
+        ORACLE_KEY:"k".repeat(64), ORACLE_URL:"https://example.org/remoteagent",
       },
       durableObjects: {
         DEVICES: { className: "DeviceHub", useSQLite: true },
@@ -225,6 +227,8 @@ test("only authenticated MCP issues codes, one redemption, independent credentia
   assert.equal((await call("revoke_pairing", {device: name})).revoked, true);
   assert.equal((await connect(name, key)).status, 401);
 });
+
+test("one owner login per computer, approved relay tickets, live revocation",()=>checkDesktop(mf,call,url));
 
 async function waitFor(check) {
   for (let i = 0; i < 80; i++) {

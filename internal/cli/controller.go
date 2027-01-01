@@ -38,6 +38,34 @@ func controllerCLI(ctx context.Context, unified bool) int {
   ractl tools system build-box --json`}
 	c.Flags(root)
 	root.AddCommand(c.updateCommand())
+	root.AddCommand(&cobra.Command{Use: "login", Short: "输入 ChatGPT 生成的通用六位授权码，登录并记住这台设备", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := c.prepare(); err != nil {
+			return err
+		}
+		code, err := secret("ChatGPT 登录码 / Login code: ")
+		if err != nil {
+			return err
+		}
+		account, err := cloud.Login(cmd.Context(), c.dir, code)
+		if err != nil {
+			return err
+		}
+		return c.Print(p.OK(account.Name))
+	}})
+	root.AddCommand(&cobra.Command{Use: "cloud", Short: "查看已登录身份和等待连接的设备", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := c.prepare(); err != nil {
+			return err
+		}
+		account, err := cloud.LoadAccount(c.dir)
+		if err != nil {
+			return err
+		}
+		hosts, err := cloud.Waiting(cmd.Context(), c.dir)
+		if err != nil {
+			return err
+		}
+		return c.Print(p.OK(map[string]any{"login": account.Name, "waiting": hosts}))
+	}})
 	root.PersistentFlags().BoolVar(&c.JSONL, "jsonl", false, "以逐行 JSON 输出事件")
 	root.MarkFlagsMutuallyExclusive("json", "jsonl")
 	root.AddCommand(c.managerCommand(), c.devices(), c.routes(), c.work(false), c.work(true), c.tools(), c.requests())
@@ -53,7 +81,7 @@ func controllerCLI(ctx context.Context, unified bool) int {
 		root.Example = "  RemoteAgent\n  RemoteAgent host serve\n  RemoteAgent device list"
 		h := hostCommand(ctx, &c.Settings)
 		h.Use = "host"
-		h.PersistentPreRun = func(*cobra.Command, []string) { c.Home = hostHome() }
+		h.PersistentPreRun = func(*cobra.Command, []string) { c.loginHome = c.Home; c.Home = hostHome() }
 		root.AddCommand(h)
 	}
 	var lang string
@@ -101,19 +129,24 @@ func controllerCLI(ctx context.Context, unified bool) int {
 					}
 					cfg.Advertise = false
 					relay := &relayOptions{direct: plan.Listen != "", controller: plan.Controller, report: plan.Report}
+					relay.desktop, relay.fresh = plan.Desktop, plan.Fresh
 					var mcp *cloud.Client
 					if plan.Kind == "mcp" {
 						mcp, err = cloud.New(plan.Endpoint, plan.Name, plan.Token)
 						if err != nil {
 							return err
 						}
-					} else if plan.Endpoint != "" {
+					} else if plan.Endpoint != "" && plan.Desktop == nil {
 						relay.routes = []config.Route{{Kind: plan.Kind, Relay: plan.Endpoint, TokenEnv: "RA_TUI_HOST_TOKEN"}}
 						relay.token = func(string) string { return plan.Token }
 					}
 					return runHost(ctx, dir, cfg, relay, mcp, func(start map[string]any, g *identity.Grants, activity host.ActivitySource) error {
 						address, _ := start["listen"].(string)
 						info := tui.HostInfo{Address: address, Fingerprint: start["fingerprint"].(string), Issue: g.Issue, Peers: g.List, Activity: activity}
+						if plan.Desktop != nil {
+							info.LAN = relay.lan
+							info.Address = plan.Desktop.Account.Name
+						}
 						if mcp != nil {
 							info.Latency = mcp.Latency
 						}
@@ -191,6 +224,21 @@ func (c *clientCLI) devices() *cobra.Command {
 		var r config.Route
 		var fp string
 		sub := &cobra.Command{Use: action + " <name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			if action == "pair" && !cmd.Flags().Changed("address") && !cmd.Flags().Changed("relay") && !cmd.Flags().Changed("via") && !cmd.Flags().Changed("token-env") {
+				if err := c.prepare(); err != nil {
+					return err
+				}
+				if _, e := cloud.LoadAccount(c.dir); e != nil {
+					return errors.New("请先运行 RemoteAgent login")
+				}
+				code, err := secret("被控端六位码 / Host pairing code: ")
+				if err != nil {
+					return err
+				}
+				return c.Print(cloud.PairDesktop(cmd.Context(), c.dir, args[0], code, c.send, func(check string) {
+					fmt.Fprintf(os.Stderr, "请在被控端核对并确认 / Confirm on host: %s\n", check)
+				}))
+			}
 			if e := r.Validate(); e != nil {
 				return e
 			}
@@ -221,7 +269,9 @@ func routeFlags(cmd *cobra.Command, r *config.Route) {
 	cmd.Flags().StringVar(&r.Address, "address", "", "优先直连的目标 host:port，SSH 使用已配置的 ssh://别名")
 	cmd.Flags().StringVar(&r.Relay, "relay", "", "双方可访问的中转 HTTPS 入口，SSH 用 ssh://别名")
 	cmd.Flags().StringVar(&r.TokenEnv, "token-env", "", "管理进程环境中的中转令牌变量名，需以 RA_ 开头")
-	cmd.MarkFlagsOneRequired("address", "relay")
+	if cmd.Name() != "pair" {
+		cmd.MarkFlagsOneRequired("address", "relay")
+	}
 }
 func (c *clientCLI) routes() *cobra.Command {
 	cmd := &cobra.Command{Use: "route", Short: "配置和测试设备的连接通道"}

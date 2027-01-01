@@ -20,6 +20,7 @@ import (
 
 type Settings struct {
 	Home, Config string
+	loginHome    string
 	JSON, JSONL  bool
 }
 

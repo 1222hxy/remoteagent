@@ -24,6 +24,8 @@ var hostTokenEnv = map[string]string{
 }
 
 type HostPlan struct {
+	Desktop    *cloud.Prompt       `json:"-"`
+	Fresh      bool                `json:"-"`
 	Quick      bool                `json:"quick,omitempty"`
 	Kind       string              `json:"kind"`
 	Listen     string              `json:"listen,omitempty"`
@@ -76,10 +78,30 @@ func (w wizard) listenAddress() string {
 func (w wizard) hostPlan() (HostPlan, error) {
 	t := w.Text
 	var h HostPlan
-	mode := w.choose(t("被控端 / 连接方式", "Host / Connection"), []string{
-		t("局域网直连", "Direct LAN"),
+	switch w.choose(t("被控端 / 允许访问", "Host / Allow access"), []string{
+		t("自动连接   首次生成六位码，已配对直接上线", "Auto-connect   Pair by code or resume"),
+		t("局域网直连   仅本地网络", "Local network only"),
+		t("ChatGPT MCP   启用完全控制", "ChatGPT MCP   Enable full remote control"),
+		t("高级设置   更换主控、自建中转、SSH", "Advanced   New controller, custom relay, SSH"),
+		t("返回", "Back"),
+	}, t("自动连接优先局域网，无法直连时使用云端中转。仅授权可信主控。", "Direct LAN first, cloud relay as backup. Authorize trusted devices only.")) {
+	case 0:
+		return w.desktopPlan(false)
+	case 1:
+		if addr := w.listenAddress(); addr != "" {
+			return HostPlan{Kind: "lan", Listen: addr}, nil
+		}
+		return h, nil
+	case 2:
+		return w.quickMCP()
+	case 3:
+	default:
+		return h, nil
+	}
+	mode := w.choose(t("高级设置", "Advanced"), []string{
+		t("生成新的六位码，替换默认主控", "New code, replace default controller"),
 		t("Cloudflare Workers 中转", "Cloudflare Workers relay"),
-		t("ChatGPT MCP  六位码配对 / 自动连接（完全控制）", "ChatGPT MCP  6-digit code / auto-connect (full control)"),
+		t("自定义局域网监听地址", "Custom LAN listener"),
 		t("自动连接：直连优先，中转备用", "Auto: direct first, relay fallback"),
 		"SSH / Web API / LAN relay",
 		t("已保存的连接", "Saved connections"),
@@ -88,14 +110,14 @@ func (w wizard) hostPlan() (HostPlan, error) {
 	}, t("中转需双方使用同一入口。MCP 可独立连接 ChatGPT。", "Use the same relay on both devices. MCP connects to ChatGPT separately."))
 	switch mode {
 	case 0:
+		return w.desktopPlan(true)
+	case 2:
 		if addr := w.listenAddress(); addr != "" {
 			return HostPlan{Kind: "lan", Listen: addr}, nil
 		}
 		return h, nil
 	case 1:
 		h.Kind = "workers"
-	case 2:
-		return w.quickMCP()
 	case 6:
 		h.Kind = "mcp"
 	case 3, 4:
@@ -160,43 +182,58 @@ func (w wizard) hostPlan() (HostPlan, error) {
 	return h, nil
 }
 
-func (w wizard) quickMCP() (HostPlan, error) {
-	t := w.Text
-	h := HostPlan{Quick: true, Kind: "mcp", Endpoint: strings.TrimSuffix(cloud.DefaultMCP, "/mcp")}
-	var saved HostPlan
-	if err := store.Load(w.profilePath(h), &saved); err == nil {
-		if saved.Quick && saved.Kind == h.Kind && saved.Endpoint == h.Endpoint && saved.valid() && credential.Saved(saved.Ref) {
-			saved.Token = credential.Load(w.dir, saved.scope(), saved.Ref)
-			if p.ValidRelayToken(saved.Token) {
-				return saved, nil
-			}
-		}
-		return HostPlan{}, errors.New(t("无法读取凭据，请在已保存的连接中删除后重新配对", "Remove the invalid entry from Saved connections and pair again."))
-	} else if !os.IsNotExist(err) {
+func (w wizard) desktopPlan(fresh bool) (HostPlan, error) {
+	account, err := w.signIn(false)
+	if err != nil || account.Name == "" {
 		return HostPlan{}, err
 	}
-	fmt.Println(cloud.DefaultMCP)
-	fmt.Println(t("在 ChatGPT 中发送「@RemoteAgent 生成配对码」。仅输入自己账号生成的码。", "Ask @RemoteAgent in ChatGPT for a pairing code. Use only your own account."))
-	fmt.Println(t("输入后允许远程执行命令、截图和读写文件，并保存设备凭据。", "Pairing grants full control (commands, screenshots and files) and saves a device key."))
+	t := w.Text
+	return HostPlan{Kind: "auto", Endpoint: cloud.DesktopURL, Fresh: fresh, Desktop: &cloud.Prompt{Account: account,
+		Show: func(code string) {
+			fmt.Println(t("在主控端输入 /pair，选择本机。下方连接码三分钟内有效。", "On the controller, use /pair and select six-digit code. Expires in 3 minutes."))
+			fmt.Println(t("配对码  ", "Pairing code  ") + code)
+			fmt.Println(t("等待主控输入…  Ctrl+C 取消", "Waiting for controller... Ctrl+C cancels"))
+		},
+		Confirm: func(check string) bool {
+			return w.choose(t("核对主控端校验串  ", "Compare on controller  ")+check, []string{t("拒绝", "Reject"), t("两端一致，授权此主控", "Codes match, authorize controller")}, t("授权后允许以当前账户执行命令、读写文件，重新启动会自动连接。", "Grants full shell and file access as this user and saves the connection.")+"\n"+w.saveNotice()) == 1
+		},
+	}}, nil
+}
+
+func (w wizard) quickMCP() (HostPlan, error) {
+	a, err := w.signIn(false)
+	if err != nil || a.Name == "" {
+		return HostPlan{}, err
+	}
+	return HostPlan{Quick: true, Kind: "mcp", Endpoint: a.Endpoint, Name: a.Name, Token: a.Token, Ref: a.Ref}, nil
+}
+
+func (w wizard) signIn(fresh bool) (cloud.Account, error) {
+	if !fresh {
+		a, err := cloud.LoadAccount(w.dir)
+		if err == nil || !os.IsNotExist(err) {
+			return a, err
+		}
+	}
+	t := w.Text
+	fmt.Println(t("在 ChatGPT 中发送「@RemoteAgent 生成配对码」。每台电脑各用一个码，三分钟内有效。", "Ask @RemoteAgent in ChatGPT for a pairing code. One per device, valid for three minutes."))
+	fmt.Println(t("登录会记住此设备，主控、被控和 MCP 共用。仅在选择 MCP 后允许 ChatGPT 完全控制。", "This login is shared across roles. Only starting MCP grants ChatGPT full control."))
 	fmt.Println(w.saveNotice())
 	for w.ctx.Err() == nil {
-		fmt.Print(t("6 位授权码（不回显，回车取消） > ", "6-digit code (hidden, blank to cancel) > "))
-		raw, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Print(t("六位登录码（不回显，回车取消） > ", "Login code (hidden, blank to cancel) > "))
+		raw, e := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Println()
-		if err != nil || len(raw) == 0 {
-			return HostPlan{}, err
+		if e != nil || len(raw) == 0 {
+			return cloud.Account{}, e
 		}
-		h.Name, h.Token, err = cloud.Enroll(w.ctx, strings.TrimSpace(string(raw)))
-		if errors.Is(err, cloud.ErrPairCode) {
-			fmt.Println(t("授权码无效或已过期，请重试或生成新码。", "Invalid or expired code. Try again or request a new code."))
+		a, e := cloud.Login(w.ctx, w.dir, strings.TrimSpace(string(raw)))
+		if errors.Is(e, cloud.ErrPairCode) {
+			fmt.Println(t("登录码无效或已过期", "Invalid or expired login code"))
 			continue
 		}
-		if err != nil {
-			return HostPlan{}, err
-		}
-		return w.saveHost(h)
+		return a, e
 	}
-	return HostPlan{}, w.ctx.Err()
+	return cloud.Account{}, w.ctx.Err()
 }
 
 func (w wizard) saveHost(h HostPlan) (HostPlan, error) {

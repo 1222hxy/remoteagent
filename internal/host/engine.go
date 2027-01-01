@@ -28,6 +28,7 @@ type receipt struct {
 	response p.Response
 }
 type Engine struct {
+	LAN       func() string
 	Key       *identity.Key
 	Grants    *identity.Grants
 	jobs      *session.Manager
@@ -120,9 +121,13 @@ func (h *Engine) call(ctx context.Context, peer string, q p.Request) p.Response 
 	}
 	if q.Op == "probe" {
 		name, _ := os.Hostname()
+		var lan string
+		if h.LAN != nil {
+			lan = h.LAN()
+		}
 		return p.OK(map[string]any{
 			"id": h.Key.ID, "hostname": name, "os": runtime.GOOS, "arch": runtime.GOARCH,
-			"active_task": h.jobs.HasActiveTask(peer), "host_version": version.Current,
+			"active_task": h.jobs.HasActiveTask(peer), "host_version": version.Current, "lan": lan,
 		})
 	}
 	if !q.Mutating() && q.Op != "lookup" {

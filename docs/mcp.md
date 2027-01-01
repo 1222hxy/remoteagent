@@ -5,10 +5,10 @@
 单文件版已内置 `https://ra.cocoseek.xyz/mcp`。请仅在信任该服务、确认自己的账号已获授权时使用。ChatGPT 首次需连接 RemoteAgent 并完成 Cloudflare Access 登录。已连接但找不到新工具时刷新工具列表。
 
 1. 在 ChatGPT 中发送「@RemoteAgent 生成配对码」，调用 `create_pairing_code`。授权码 3 分钟有效，仅可用一次，生成新码会替换旧码，输错 5 次后失效。
-2. 打开 RemoteAgent，按 **2 → 3**，输入 6 位码并回车。程序自动分配设备名，保存独立的设备凭据并连接。后续选同一入口自动重连，运行时保持窗口打开。
-3. 需要撤销时告诉 ChatGPT「@RemoteAgent 撤销设备 pc-xxxxxxxx 的配对」，用实际设备名调用 `revoke_pairing`。本地按 **2 → 6** 删除对应记录后可以重新配对。
+2. 打开 RemoteAgent，按 **5** 输入登录码。已有内置 MCP 登录的设备可以复用。按 **2 → 3** 开启 ChatGPT 完全控制，运行时保持窗口打开。只用电脑间连接时无需启动 MCP。
+3. 需要撤销时告诉 ChatGPT「@RemoteAgent 撤销设备 pc-xxxxxxxx 的配对」，用实际设备名调用 `revoke_pairing`。用 `list_devices` 返回的 `signed_in_devices` 核对所有登录身份。撤销会断开该身份的 MCP 和两条自有中转。局域网授权另用 `host revoke` 撤销。需要恢复云端访问时按 **5** 重新登录并重新建立电脑间连接。
 
-配对后允许受信 Worker 以本机账户执行命令、截图和读写文件。Windows 用当前用户 DPAPI 保存凭据，Linux 使用权限为 `0600` 的明文文件。仅输入自己账号申请的码。使用自建 Worker 时选 **2 → 7**，手动输入地址、设备名和 `MCP_HOST_TOKEN`。
+开启 MCP 后允许受信 Worker 以本机账户执行命令、截图和读写文件。Windows 用当前用户 DPAPI 保存凭据，Linux 使用权限为 `0600` 的明文文件。仅输入自己账号申请的码。使用自建 Worker 时选 **2 → 4 → 7**，手动输入地址、设备名和 `MCP_HOST_TOKEN`。
 
 按 Worker 的 README 中「开启 ChatGPT MCP」配置域名、Cloudflare Access 和设备令牌。在目标机将 `RA_MCP_HOST_TOKEN` 设置为 Worker 的 `MCP_HOST_TOKEN`，从下载目录运行。以下示例使用 PowerShell，Linux 下把 `.\RemoteAgent.exe` 换成 `./remoteagent`。
 

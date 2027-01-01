@@ -21,7 +21,27 @@ func (m *model) receiptHint(q control.Command) {
 	m.print(m.Text("  核对回执  %s request lookup %s %s", "  Check receipt: %s request lookup %s %s"), app, q.Device, q.Call.RequestID)
 }
 
+func (m *model) routeLabel(kind, mode string) string {
+	for _, r := range m.target.Routes {
+		if !r.AutoLAN {
+			continue
+		}
+		switch kind + "/" + mode {
+		case "lan/direct":
+			return m.Text("局域网直连", "Direct LAN")
+		case "workers/relay":
+			return m.Text("云端中转", "Cloud relay")
+		case "webapi/relay":
+			return m.Text("甲骨文中转", "Oracle relay")
+		}
+	}
+	return kind + "/" + mode
+}
+
 func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
+	if r.Error == nil && r.Route != "" && r.Mode != "" {
+		m.route = m.routeLabel(r.Route, r.Mode)
+	}
 	if q.Action == "route-status" {
 		var paths []routing.Path
 		if json.Unmarshal(r.Data, &paths) == nil {
@@ -34,9 +54,10 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 					state = fmt.Sprintf("%d ms", path.Latency)
 				}
 				if path.Active {
+					m.route = m.routeLabel(path.Kind, path.Mode)
 					state += m.Text(" · 当前", " | active")
 				}
-				m.print("  %s/%s  %s  %s", path.Kind, path.Mode, path.Address, state)
+				m.print("  %s  %s  %s", m.routeLabel(path.Kind, path.Mode), path.Address, state)
 			}
 		}
 	}
@@ -101,7 +122,7 @@ func (m *model) receive(q control.Command, r p.Response) tea.Cmd {
 			return nil
 		}
 		m.platform = info.OS
-		m.route = r.Route + "/" + r.Mode
+		m.route = m.routeLabel(r.Route, r.Mode)
 		m.input.Placeholder = m.Text("输入远端命令，或按 / 查看操作", "Enter a remote command or type / for options")
 		m.print(m.Text("● %s  ·  %s  ·  %s/%s  ·  v%s  ·  %s\n  %s", "* %s  |  %s  |  %s/%s  |  v%s  |  %s\n  %s"), q.Device, info.Hostname, info.OS, info.Arch, info.Version, m.route, info.ID)
 	case "tools":

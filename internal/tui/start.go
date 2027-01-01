@@ -14,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"remoteagent/internal/cloud"
 	"remoteagent/internal/store"
 	"remoteagent/internal/version"
 )
@@ -89,11 +90,16 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 		w := wizard{Language: pref.Language, ctx: ctx, dir: dir, simple: simple, hostTokens: hostTokens, updates: updates}
 		t := pref.Language.Text
 		if atHome {
+			login := t("云端登录  使用 ChatGPT 六位码", "Cloud login   Use a ChatGPT code")
+			if account, err := cloud.LoadAccount(dir); err == nil {
+				login = t("云端账户  ", "Cloud account   ") + account.Name
+			}
 			home := picker{title: t("选择这台电脑的角色", "Choose this computer's role"), labels: []string{
 				t("主控端    控制其他设备", "Controller   Manage another device"),
 				t("被控端    直连、中转或 ChatGPT MCP", "Host         Direct, relay or ChatGPT MCP"),
 				t("语言与兼容模式 / Language", "Language and console mode"),
 				t("更新中心  下载、自动更新与更新日志", "Updates      Download, auto-update and changelog"),
+				login,
 				t("退出", "Quit"),
 			}, refresh: func() string {
 				return strings.TrimSpace(updates.state().summary(pref.Language) + "\n" + notice)
@@ -114,6 +120,18 @@ func Run(ctx context.Context, dir, name string, lang Language, lineMode bool, se
 				continue
 			case 2:
 				choose = true
+				continue
+			case 4:
+				if account, err := cloud.LoadAccount(dir); err == nil {
+					if w.choose(login, []string{t("返回", "Back"), t("重新登录", "Sign in again")}, t("如需撤销登录，在 ChatGPT 中要求 RemoteAgent 撤销此设备。重新登录会替换本地凭据。", "Ask RemoteAgent in ChatGPT to revoke this device. Signing in again replaces the local credential.")+" "+account.Name) != 1 {
+						continue
+					}
+				}
+				if a, e := w.signIn(true); e != nil {
+					notice = e.Error()
+				} else if a.Name != "" {
+					notice = t("已登录 ", "Signed in as ") + a.Name
+				}
 				continue
 			case 3:
 				if err := updates.menu(ctx, simple, pref.Language); err != nil {

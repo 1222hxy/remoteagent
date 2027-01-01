@@ -64,7 +64,11 @@ func newEndpoint(r config.Route, hostID, controllerID, token string, host bool) 
 		headers: make(http.Header),
 		http:    &http.Client{CheckRedirect: noRedirect},
 	}
-	ep.headers.Set("X-RA-Pair", hex.EncodeToString(id[:]))
+	room := hex.EncodeToString(id[:])
+	if parts := strings.Split(token, "."); len(parts) == 3 && parts[0] == "ra3" && len(parts[1]) == 64 && len(parts[2]) == 64 {
+		room = parts[1]
+	}
+	ep.headers.Set("X-RA-Pair", room)
 	ep.headers.Set("X-RA-Role", role)
 	ep.headers.Set("Authorization", "Bearer "+token)
 	if ep.workers {

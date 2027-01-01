@@ -19,11 +19,19 @@ RemoteAgent 让你通过交互式终端、命令行或 ChatGPT 操作已授权�
 
 在两台电脑上分别打开同一个 `RemoteAgent.exe`。Linux 运行 `./remoteagent`。每次启动先选角色，默认不会开始监听。
 
-1. **被控电脑按 2 → 1**，选择局域网地址，再选「生成一次性配对码」。记下界面中的地址和端口，保持窗口打开。只在同机测试时选择 `127.0.0.1`。
-2. **主控电脑按 1**，输入 `/pair`，选择「局域网直连」，依次填写被控端地址、设备别名和完整配对码。核对指纹后确认。之后直接从列表选择设备。
-3. 主控端输入 `/back` 可切换角色。被控端选择「停止被控端并返回」会结束受管任务和会话。首页按 `3` 可选 English 或旧版 Windows 兼容模式，语言偏好会自动保存。
+### 使用自己的云端设备
 
-跨网络使用时先准备好[云端入口](workers/README.md)。被控电脑按 **2 → 2** 选 Cloudflare Workers 中转，按 **2 → 3** 输入 ChatGPT 生成的 6 位授权码并[自动连接 MCP](docs/mcp.md)，按 **2 → 4** 配置直连优先和中转备用。保存连接后下次按 **2 → 6** 复用。主控端输入 `/` 可以从菜单选取指纹、配对与通道设置。详见[交互式控制台](docs/cli.md#交互式控制台)。
+1. 在已授权的 ChatGPT 中发送「@RemoteAgent 生成配对码」。第一台电脑按 **5**，在 3 分钟内输入六位登录码。第二台电脑再申请一个新码。每个码只能用一次，生成新码会替换旧码。此前已通过内置 MCP 短码绑定的电脑可以直接复用。
+2. 被控电脑按 **2 → 1** 进入自动连接。主控电脑按 **1**，输入 `/pair`，选「我的设备」，选择等待中的电脑。也可以选择「输入被控端连接码」，使用被控端屏幕上的六位连接码。
+3. 比对两边显示的校验串，确认一致后在被控电脑授权。之后被控电脑仍按 **2 → 1**，主控直接从 `/devices` 选择设备。用 `/route` 查看各条路径和延迟。
+
+默认先走同网段局域网，无法直连时尝试自有 Worker 和甲骨文 HTTPS 中转。中转都要求设备登录。云端中转只转发加密连接，首次授权后按设备对保存凭据。每台被控电脑同时只为一台默认主控提供自动中转。更换主控请用 **2 → 4 → 1**，旧主控的本地授权需单独撤销。
+
+### 只用局域网
+
+无需登录。被控电脑按 **2 → 2**，选择局域网地址，生成一次性完整配对码。主控电脑按 **1**，输入 `/pair`，选择「局域网或自建中转」→「局域网直连」，输入地址、别名和完整配对码，核对指纹后确认。只在本机测试时选择 `127.0.0.1`。
+
+**2 → 3** 开启 ChatGPT MCP 完全控制。**2 → 4** 管理高级连接、自建入口和保存的连接。首页 **3** 切换语言，**4** 打开更新中心。停止被控端会结束受管任务和会话。详见[交互式控制台](docs/cli.md#交互式控制台)。
 
 ## 下载单文件版
 
@@ -64,10 +72,10 @@ curl -fLo remoteagent https://ra.cocoseek.xyz/dl/remoteagent && chmod +x remotea
 单文件版内置 `https://ra.cocoseek.xyz/mcp`。如果你信任该入口且已获访问授权，可直接使用短码配对。
 
 1. 在 ChatGPT 中连接 RemoteAgent，完成 Cloudflare Access 登录，发送「@RemoteAgent 生成配对码」。
-2. 目标机打开 RemoteAgent，按 **2 → 3**，在 3 分钟内输入一次性 6 位码。再次进入时会自动重连。
+2. 目标机打开 RemoteAgent，按 **2 → 3**。已登录设备直接连接，未登录时按提示输入六位码。
 3. 在被控端面板查看连接状态和实时活动。按 `Tab` 切换详情，`C` 复制脱敏预览，`U` 切换地址显示，`H` 隐藏详情和地址。
 
-使用自建 Worker 时，先配置 Cloudflare Access 和目标端环境变量 `RA_MCP_HOST_TOKEN`。在目标机运行以下命令，或在单文件版中按 **2 → 7** 手动配置。
+使用自建 Worker 时，先配置 Cloudflare Access 和目标端环境变量 `RA_MCP_HOST_TOKEN`。在目标机运行以下命令，或在单文件版中按 **2 → 4 → 7** 手动配置。
 
 ```text
 remoteagent host serve --mcp https://worker.example.com --name home-pc
@@ -167,7 +175,7 @@ go test ./...
 go test -tags smoke -count=1 -run 'TestCLI|TestUnifiedCLI' ./tests/integration
 ```
 
-`go run ./scripts/release.go -out dist/0.2.7` 生成 Windows 和 Linux AMD64 单文件版、自动更新归档、更新清单、Workers 源码包及 `SHA256SUMS`。只有开发或部署 Worker 时需要 Node.js，参见 [Workers 说明](workers/README.md)。
+`go run ./scripts/release.go -out dist/0.3.0` 生成 Windows 和 Linux AMD64 单文件版、自动更新归档、更新清单、Workers 源码包及 `SHA256SUMS`。只有开发或部署 Worker 时需要 Node.js，参见 [Workers 说明](workers/README.md)。
 
 ## 自动构建与发布
 

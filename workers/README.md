@@ -4,6 +4,20 @@
 
 在原有 `/v2/ws` 中转通道，Worker 只在两条已经打开的连接间传递二进制消息。Cloudflare 会看到握手元数据、传输时间和消息长度。可选的 ChatGPT MCP 入口使用独立的设备连接。启用后，Worker 和 ChatGPT 会处理所调用工具的返回数据。
 
+## v0.3 设备登录与第二条中转
+
+`/mcp` 通过 Access 校验用户。现有 `create_pairing_code` 生成一次性登录码，电脑通过 `/v2/pair` 兑换。每台电脑持有独立设备密钥，服务器保存摘要。主控端和被控端可复用同一台电脑已有的 MCP 登录记录。此部署使用单个私人空间，须限制 Access 登录范围。启动 MCP 才开放 ChatGPT 控制。
+
+`/v3/pair/*` 校验双方的登录身份。目标机建立三分钟邀请，主控可以从待连接列表选择或输入目标机连接码。被控端核对校验串并确认后启用该设备对的中转。每个角色和入口的凭据独立。主控和被控端继续使用双向 TLS 验证端点。`list_devices` 的 `signed_in_devices` 包括所有已登录设备，`revoke_pairing` 同时撤销设备登录和关联中转。云端撤销不影响手动局域网配对。
+
+`deployment.local.json` 可加 `"ownerOnly": true` 禁用共享角色令牌直接登录 WebSocket。内置域名自动启用此设置。以下旧版手动令牌说明适用于单独的自建入口。
+
+选用第二条中转时，在本地部署配置增加 `"oracleURL": "https://relay.example.com/remoteagent"`，并增加独立的 Worker Secret `ORACLE_KEY`。用 32 个随机字节的十六进制编码。将同一值配置为中转服务器的 `RA_TICKET_KEY`，将 `RA_AUTH_ORIGIN` 设置为签发凭据的 Worker HTTPS 根地址，不带结尾斜杠。签名密钥只在服务器保存。
+
+1. 为服务器架构构建 `./cmd/ra-relay`。在 Linux 将程序安装到 `/usr/local/lib/remoteagent/ra-relay`，将上述两个变量写入仅 root 可读的 `/etc/remoteagent-relay/relay.env`。可参考仓库 `examples/remoteagent-relay.service`。
+2. 在自己的 HTTPS 站点包含 `examples/remoteagent-relay.nginx`。只代理 `POST /remoteagent/v2/link` 到回环地址。检查配置后重载服务。
+3. 服务器每 10 秒向 `/v3/relay/rooms` 请求已授权连接编号，校验角色签名后仍要求编号有效。撤销时释放等待和活动连接，快照连续 90 秒未更新时停止放行。客户端通过 `route status` 检查三条路径。
+
 ## 配置
 
 | 绑定 | 配置方式 |

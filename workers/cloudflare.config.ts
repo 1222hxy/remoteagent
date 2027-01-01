@@ -26,6 +26,11 @@ export default defineConfig({
     observability: { enabled: false },
     env: {
       ACCESS_TOKEN: bindings.secret(),
+      ...(settings.ownerOnly || domain==="ra.cocoseek.xyz" ? {OWNER_ONLY: bindings.text("true")} : {}),
+      ...(settings.oracleURL ? {
+        ORACLE_URL: bindings.text(settings.oracleURL),
+        ORACLE_KEY: bindings.secret(),
+      } : {}),
       HOST_TOKEN: bindings.secret(),
       PAIRS: bindings.durableObject({ worker: name, exportName: "AssistancePair" }),
       DEVICES: bindings.durableObject({ worker: name, exportName: "DeviceHub" }),
@@ -37,6 +42,7 @@ export default defineConfig({
     },
     exports: {
       AssistancePair: exports.durableObject({ storage: "sqlite" }),
+      PairDesk: exports.durableObject({ storage: "sqlite" }),
       DeviceHub: exports.durableObject({ storage: "sqlite" }),
     },
   },

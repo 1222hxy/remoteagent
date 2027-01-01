@@ -72,7 +72,7 @@ func hostCommand(ctx context.Context, s *Settings) *cobra.Command {
 	serve.Flags().StringVar(&name, "name", "", "与 --mcp 同用的唯一设备别名")
 	serve.Flags().BoolVar(&advertise, "advertise", false, "在指定私网接口上公布 RemoteAgent 服务")
 	relay.flags(serve)
-	root.AddCommand(serve)
+	root.AddCommand(serve, autoHost(s))
 	for _, item := range []struct {
 		name, desc string
 		count      int
@@ -195,6 +195,19 @@ func runHost(parent context.Context, dir string, cfg config.Host, relay *relayOp
 	if e != nil {
 		return e
 	}
+	if relay.desktop != nil {
+		enroll, err := cloud.NewDesk(key.ID).Host(parent, dir, grants, localLAN(), relay.fresh, *relay.desktop)
+		if err != nil {
+			return err
+		}
+		tokens, err := enroll.Tokens(dir)
+		if err != nil {
+			return err
+		}
+		relay.controller = enroll.Peer
+		relay.routes = enroll.Routes
+		relay.token = func(ref string) string { return tokens[ref] }
+	}
 	startup := map[string]any{"fingerprint": key.ID, "state": "running"}
 	var engine *host.Engine
 	var controller string
@@ -215,6 +228,12 @@ func runHost(parent context.Context, dir string, cfg config.Host, relay *relayOp
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var listeners []net.Listener
+	if relay.desktop != nil {
+		stop := watchLAN(ctx, engine, relay.report)
+		relay.lan = engine.LAN
+		defer stop()
+		startup["auto_lan"] = true
+	}
 	if (controller == "" && mcp == nil) || relay.direct {
 		direct, e := net.Listen("tcp", cfg.Listen)
 		if e != nil {

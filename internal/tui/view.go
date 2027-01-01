@@ -115,7 +115,7 @@ func (m *model) welcome() []string {
 		row(accent.Render(m.Text("        ▄████████▄", "        +--------+")), m.Text("/devices   选择已配对的设备", "/devices   Select a device")),
 		row(accent.Render(m.Text("        █  ❯_    █", "        |  >_    |")), m.Text("/system    查看资源用量", "/system    Check resources")),
 		row(accent.Render(m.Text("        ▀▀▀▀██▀▀▀▀", "        +--------+")), m.Text("/tasks     查看任务与会话", "/tasks     Tasks and sessions")),
-		row(accent.Render(m.Text("          ▀▀▀▀▀▀", "           _||_")), ""),
+		row(accent.Render(m.Text("          ▀▀▀▀▀▀", "           _||_")), m.Text("/pair      我的设备或局域网配对", "/pair      Connect a device")),
 		row(muted.Render(fmt.Sprintf(m.Text("       已登记 %d 台设备", "    Paired devices: %d"), len(m.devices))), muted.Render(m.Text("输入 Shell 命令，回车执行", "Enter runs commands directly."))),
 		row("", ""),
 		accent.Render(m.Text("╰", "+") + strings.Repeat(m.Text("─", "-"), w-2) + m.Text("╯", "+")),

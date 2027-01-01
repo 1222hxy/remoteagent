@@ -7,12 +7,16 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"remoteagent/internal/cloud"
 	"remoteagent/internal/config"
 	"remoteagent/internal/identity"
 	p "remoteagent/internal/protocol"
 )
 
 type relayOptions struct {
+	desktop    *cloud.Prompt
+	lan        func() string
+	fresh      bool
 	token      func(string) string
 	report     func(string, error)
 	controller string

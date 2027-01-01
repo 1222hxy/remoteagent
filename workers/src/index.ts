@@ -1,11 +1,15 @@
 import { mcpRequest } from "./mcp.ts";
 import { home } from "./home.ts";
+import { ticket, roomProof } from "./pairing.ts";
+export { PairDesk } from "./pairing.ts";
 export { DeviceHub } from "./device-hub.ts";
 
 interface Env {
   ACCESS_TOKEN: string;
   HOST_TOKEN: string;
   PAIRS: DurableObjectNamespace;
+  ORACLE_KEY?: string;
+  OWNER_ONLY?: string;
   DEVICES: DurableObjectNamespace;
   MCP_HOST_TOKEN?: string;
   ACCESS_TEAM?: string;
@@ -44,12 +48,18 @@ async function join(request: Request, env: Env): Promise<Response> {
     return reject(503);
   }
   const token = role === "host" ? env.HOST_TOKEN : env.ACCESS_TOKEN;
-  if (!authorized(request.headers.get("Authorization"), token)) {
+  const auth = request.headers.get("Authorization");
+  const scoped = auth?.startsWith("Bearer ra3.") && authorized(auth, await ticket(token,role,pair));
+  if (!scoped && (env.OWNER_ONLY==="true" || !authorized(auth, token))) {
     return reject(401, { "WWW-Authenticate": "Bearer" });
   }
   // Only pass the verified role to this pair's object, never the bearer token.
   try {
-    return await env.PAIRS.getByName(pair).fetch("https://pair.invalid/v2/ws", {
+    if (scoped) {
+      const res=await env.DEVICES.getByName("personal").fetch("https://hub.invalid/rooms",{method:"POST"});
+      if(!res.ok||!(await res.json<string[]>()).includes(pair)) return reject(403);
+    }
+    return await env.PAIRS.getByName(scoped ? "v3:"+pair : pair).fetch("https://pair.invalid/v2/ws", {
       headers: { Upgrade: "websocket", "X-RA-Role": role },
     });
   } catch {
@@ -71,9 +81,15 @@ export class AssistancePair implements DurableObject {
     this.state = state;
   }
 
-  fetch(request: Request): Response {
+  async fetch(request: Request): Promise<Response> {
+    if(request.method==="POST" && new URL(request.url).pathname==="/revoke"){
+      await this.state.storage.put("revoked",true);
+      for(const ws of this.state.getWebSockets()) if(ws.readyState===WebSocket.OPEN) ws.close(1008);
+      return new Response(null,{status:204});
+    }
     const role = request.headers.get("X-RA-Role");
     if (role !== "host" && role !== "controller") return reject(400);
+    if(this.state.storage && await this.state.storage.get("revoked"))return reject(403);
     const hosts = this.state.getWebSockets("host");
     if (this.state.getWebSockets().length >= maxLinks * 2 || (role === "host" && hosts.length >= maxLinks)) {
       return reject(503);
@@ -153,7 +169,28 @@ async function device(request: Request, env: Env, token: string): Promise<Respon
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
+    if(url.pathname==="/v3/relay/rooms"){
+      if(url.protocol!=="https:"||/[?#]/.test(request.url)||request.method!=="POST"||
+        !env.ORACLE_KEY||!validToken(env.ORACLE_KEY)||!authorized(request.headers.get("Authorization"),await roomProof(env.ORACLE_KEY)))return reject(401);
+      return env.DEVICES.getByName("personal").fetch("https://hub.invalid/rooms",{method:"POST"});
+    }
     if (url.pathname === "/" && url.protocol === "https:") return home(request.method);
+    if (/^\/v3\/pair\/(new|claim|poll|approve|cancel|status|list)$/.test(url.pathname)) {
+      if (url.protocol !== "https:" || /[?#]/.test(request.url) || request.method !== "POST" || Number(request.headers.get("Content-Length")) > 0)
+        return reject(400);
+      if (!env.DEVICES || !env.ACCESS_TEAM || !env.ACCESS_AUD || !env.PAIRS || !validToken(env.HOST_TOKEN) || !validToken(env.ACCESS_TOKEN) ||
+          env.HOST_TOKEN === env.ACCESS_TOKEN) return reject(503);
+      const headers = new Headers();
+      const login=request.headers.get("Authorization")?.match(/^Bearer (ra_device_[a-f0-9]{64})$/)?.[1];
+      if(!login)return reject(401);
+      const digest=await crypto.subtle.digest("SHA-256",encoder.encode(login));
+      headers.set("X-RA-Device-Key",Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join(""));
+      for (const name of ["X-RA-Session","X-RA-ID","X-RA-Code","X-RA-Peer","X-RA-LAN","CF-Connecting-IP"]) {
+        const value = request.headers.get(name);
+        if (value) headers.set(name,value);
+      }
+      return env.DEVICES.getByName("personal").fetch("https://desk.invalid"+url.pathname,{method:"POST",headers});
+    }
     const mcp = url.pathname === "/mcp";
     const pair = url.pathname === "/v2/pair";
     if (!mcp && !pair && url.pathname !== "/v2/ws" && url.pathname !== "/v2/device") return reject(404);

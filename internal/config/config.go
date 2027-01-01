@@ -166,6 +166,7 @@ func (h Host) Limits() (session.Limits, error) {
 
 // A route may include a direct peer, a shared rendezvous, or both.
 type Route struct {
+	AutoLAN  bool   `json:"auto_lan,omitempty"`
 	Kind     string `json:"kind"`
 	Address  string `json:"address,omitempty"`
 	Relay    string `json:"relay,omitempty"`
@@ -185,6 +186,9 @@ func ValidName(s string) bool { return nameRE.MatchString(s) }
 
 func (r Route) Legs() []Route {
 	var paths []Route
+	if r.AutoLAN {
+		return []Route{r}
+	}
 	if r.Address != "" {
 		paths = append(paths, Route{Kind: r.Kind, Address: r.Address})
 	}
@@ -201,7 +205,18 @@ func SSHAlias(address string) (string, bool) {
 	return alias, ok && nameRE.MatchString(alias)
 }
 
+func PrivateAddress(address string) bool {
+	ip, port, err := net.SplitHostPort(address)
+	return err == nil && port == "8942" && net.ParseIP(ip).To4() != nil && net.ParseIP(ip).IsPrivate()
+}
+
 func (r Route) Validate() error {
+	if r.AutoLAN {
+		if r.Kind != "lan" || r.Relay != "" || r.TokenEnv != "" || (r.Address != "" && !PrivateAddress(r.Address)) {
+			return fmt.Errorf("自动直连仅支持局域网地址和端口 8942")
+		}
+		return nil
+	}
 	if !slices.Contains(Kinds, r.Kind) {
 		return fmt.Errorf("不支持的通道 %q", r.Kind)
 	}
@@ -234,6 +249,13 @@ func (r Route) Validate() error {
 			return fmt.Errorf("SSH 中转地址应为 ssh://别名")
 		}
 		return nil
+	}
+	if r.Kind == "webapi" && strings.HasSuffix(r.Relay, "/remoteagent") {
+		base := strings.TrimSuffix(r.Relay, "/remoteagent")
+		if strings.HasSuffix(base, "/") {
+			return fmt.Errorf("中转路径无效")
+		}
+		return ValidateRelayURL(base, false)
 	}
 	return ValidateRelayURL(r.Relay, r.Kind != "workers")
 }

@@ -210,8 +210,9 @@ ${commands.map(([,cmd],i)=>`<code class="command" ${i?"hidden":""}>${cmd.replace
 <article>${icon("screen",28)}<h3>设备状态</h3><p>查看 CPU、内存、磁盘和进程，也可以通过 ChatGPT 获取屏幕截图，查询设备上次在线的时间。</p></article>
 </div></section>
 <section id="guide"><h2>快速上手</h2>
-<details open><summary>如何连接局域网内的两台电脑？</summary><p>两台电脑分别下载对应系统的同一个程序。Windows 双击 RemoteAgent.exe，Linux 在下载目录运行 <code>chmod +x remoteagent &amp;&amp; ./remoteagent</code>。<br>被控电脑按 <strong>2 → 1</strong>，选择局域网地址并生成一次性配对码，保持窗口打开。主控电脑按 <strong>1</strong>，输入 <code>/pair</code>，选择局域网直连，填写地址、别名和配对码，核对指纹后连接。</p></details>
-<details><summary>如何接入 ChatGPT？</summary><p>已获入口授权的用户可以在 ChatGPT 中连接 RemoteAgent，完成登录后发送「@RemoteAgent 生成配对码」。被控电脑按 <strong>2 → 3</strong>，在 3 分钟内输入 6 位码并保持窗口打开。<a href="${repo}/blob/main/docs/mcp.md">查看 MCP 接入说明 ↗</a></p></details>
+<details open><summary>如何登录并连接自己的设备？</summary><p>已获云端授权的用户可在 ChatGPT 中发送「@RemoteAgent 生成配对码」。每台电脑按 <strong>5</strong> 输入各自的一次性登录码。已登录设备无需重复操作。<br>被控电脑按 <strong>2 → 1</strong>，主控电脑按 <strong>1</strong>，输入 <code>/pair</code> 选择「我的设备」。核对两边校验串并在被控端确认。之后优先局域网直连，自动切换云端中转。</p></details>
+<details><summary>如何只用局域网，不登录云端？</summary><p>两台电脑分别下载对应系统的同一个程序。Windows 双击 RemoteAgent.exe，Linux 在下载目录运行 <code>chmod +x remoteagent &amp;&amp; ./remoteagent</code>。<br>被控电脑按 <strong>2 → 2</strong>，选择局域网地址并生成一次性配对码，保持窗口打开。主控电脑按 <strong>1</strong>，输入 <code>/pair</code>，选择「局域网或自建中转」中的局域网直连，填写地址、别名和配对码，核对指纹后连接。</p></details>
+<details><summary>如何接入 ChatGPT？</summary><p>已获入口授权的用户可以在 ChatGPT 中连接 RemoteAgent，完成登录后发送「@RemoteAgent 生成配对码」。被控电脑按 <strong>2 → 3</strong>，启用完全控制。未登录时在 3 分钟内输入 6 位码，保持窗口打开。<a href="${repo}/blob/main/docs/mcp.md">查看 MCP 接入说明 ↗</a></p></details>
 <details><summary>配对后对方能做什么？</summary><p>配对后，主控端能以被控电脑当前账户的身份运行命令。请只连接信任的主控机和云端入口。首次运行不会自动配对。退出被控端会停止受管任务和会话。</p></details>
 <details><summary>如何更新程序？</summary><p>主菜单按 <strong>4</strong> 打开更新中心，再按 <strong>1</strong> 下载安装。重新打开程序后生效。<a href="${repo}/releases/latest">查看更新日志 ↗</a></p></details>
 </section>

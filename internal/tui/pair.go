@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/term"
 
+	"remoteagent/internal/cloud"
 	"remoteagent/internal/config"
 	"remoteagent/internal/control"
 	"remoteagent/internal/credential"
@@ -14,10 +15,72 @@ import (
 	p "remoteagent/internal/protocol"
 )
 
+func (w wizard) pairSignedIn(send sender, mode int) (string, string) {
+	t := w.Text
+	a, err := w.signIn(false)
+	if err != nil {
+		return "", err.Error()
+	}
+	if a.Name == "" {
+		return "", ""
+	}
+	var code, name string
+	if mode == 0 {
+		hosts, e := cloud.Waiting(w.ctx, w.dir)
+		if e != nil {
+			return "", e.Error()
+		}
+		if len(hosts) == 0 {
+			return "", t("暂无等待连接的设备，请在被控端选择自动连接。", "No hosts waiting. Start Auto-connect on the host.")
+		}
+		var labels []string
+		for _, h := range hosts {
+			labels = append(labels, h.Name)
+		}
+		i := w.choose(t("选择我的设备", "Select my device"), append(labels, t("返回", "Back")), a.Name)
+		if i < 0 || i >= len(hosts) {
+			return "", ""
+		}
+		name, code = hosts[i].Name, hosts[i].Code
+	} else {
+		fmt.Print(t("被控端连接码（不回显） > ", "Host code (hidden) > "))
+		raw, e := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Println()
+		if e != nil || len(raw) == 0 {
+			return "", ""
+		}
+		code = strings.TrimSpace(string(raw))
+		name = ask(t("本地设备别名", "Local alias"))
+		if name == "" {
+			return "", ""
+		}
+	}
+	res := cloud.PairDesktop(w.ctx, w.dir, name, code, cloud.Send(send), func(check string) {
+		fmt.Println(t("在被控端核对此校验串并确认授权  ", "Confirm this check on the host  ") + check)
+	})
+	if res.Error != nil {
+		return "", res.Error.Message
+	}
+	return res.Device, t("已配对 ", "Paired with ") + res.Device
+}
+
 // Read the code outside the command editor so it never enters input history,
 // the transcript, command arguments or a shell.
 func (w wizard) pairDevice(send sender) (string, string) {
 	t := w.Text
+	mode := w.choose(t("添加设备", "Add device"), []string{
+		t("我的设备   直连优先，云端备用", "My devices   Direct first, relay fallback"),
+		t("输入被控端连接码", "Enter a host connection code"),
+		t("局域网或自建中转   无需云登录", "LAN or private relay   No cloud login"),
+		t("返回", "Back"),
+	}, t("在被控端选择自动连接。首次登录时每台电脑各用一个 ChatGPT 授权码。", "Select Auto-connect on the host. Use a separate ChatGPT login code per computer."))
+	switch mode {
+	case 0, 1:
+		return w.pairSignedIn(send, mode)
+	case 2:
+	default:
+		return "", ""
+	}
 	route, err := w.controllerRoute()
 	if err != nil {
 		return "", err.Error()

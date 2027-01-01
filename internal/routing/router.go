@@ -3,6 +3,7 @@ package routing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -183,6 +184,11 @@ func (r *Router) choose(ctx context.Context, why purpose, failed *transport.Clie
 		return selection{client: previous}, nil
 	}
 	paths := slices.Clone(r.paths)
+	for i := range paths {
+		if addr, auto := paths[i].client.LAN(); auto {
+			paths[i].Address = addr
+		}
+	}
 	groups := [][]Path{paths[:r.direct], paths[r.direct:]}
 	if why == report {
 		groups = [][]Path{paths}
@@ -205,6 +211,14 @@ func (r *Router) choose(ctx context.Context, why purpose, failed *transport.Clie
 	}
 	if chosen.client == nil {
 		chosen = fallback
+	}
+	if chosen.client != nil {
+		var info struct{ LAN string }
+		if json.Unmarshal(chosen.reply.Data, &info) == nil && config.PrivateAddress(info.LAN) {
+			for _, path := range paths[:r.direct] {
+				path.client.UpdateLAN(info.LAN)
+			}
+		}
 	}
 	if chosen.client == nil {
 		chosen.reply = p.Fail(p.Unreachable, "无法连接到目标机，请检查设备及通道配置")

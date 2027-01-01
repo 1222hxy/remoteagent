@@ -82,7 +82,7 @@ test("pass only the verified role to the named object", async (t) => {
   });
 });
 
-test("restore pairings from socket state and close only the affected link", (t) => {
+test("restore pairings from socket state and close only the affected link", async (t) => {
   const sockets = [];
   const state = {
     getWebSockets: tag => sockets.filter(s => !tag || s.tags.includes(tag)),
@@ -101,12 +101,12 @@ test("restore pairings from socket state and close only the affected link", (t) 
   };
   t.after(() => { delete globalThis.WebSocketPair; });
   t.mock.method(globalThis, "Response", class { constructor(_, init) { return init; } });
-  const open = role => new AssistancePair(state).fetch(request(role)).status;
-  assert.equal(open("controller"), 503);
+  const open = async role => (await new AssistancePair(state).fetch(request(role))).status;
+  assert.equal(await open("controller"), 503);
   for (let i = 0; i < 2; i++) {
-    assert.equal(open("host"), 101);
-    assert.equal(open("controller"), 101);
-    assert.equal(open("controller"), 503);
+    assert.equal(await open("host"), 101);
+    assert.equal(await open("controller"), 101);
+    assert.equal(await open("controller"), 503);
   }
   const [h1, c1, h2, c2] = sockets;
   const obj = new AssistancePair(state);

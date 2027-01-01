@@ -49,11 +49,11 @@ const pattern = z.string().min(1).max(256).describe("Filename glob like *.go. Th
 const asyncHint = " If a task_id is returned, call get_task_status then read_task_output for the structured result.";
 
 const tools = [
-  ["create_pairing_code", "Create a single-use six-digit code for pairing your own computer with full remote control. Only on explicit request. Replaces the previous code. Enter it in RemoteAgent within 3 minutes.", z.strictObject({})],
-  ["revoke_pairing", "Revoke a computer's six-digit-code enrollment and disconnect it. Only on explicit request.", z.strictObject({ device: alias })],
+  ["create_pairing_code", "Generate a one-time six-digit RemoteAgent login code for one computer (controller, host or MCP). Expires in 3 minutes, replaces prior code. Only on explicit request. Full ChatGPT control requires starting MCP on that device.", z.strictObject({})],
+  ["revoke_pairing", "Revoke a signed-in device and disconnect MCP and both desktop relays. Local LAN authorizations are separate. Only on explicit request.", z.strictObject({ device: alias })],
   ["set_device_note", "Set a friendly note for an online or offline device. Empty text clears it. The device name stays unchanged.",
     z.strictObject({ device: alias, note: z.string().max(100) })],
-  ["list_devices", "List online and offline computers with last_seen (UTC) and offline_seconds. Choose an online device. Commands, files and screenshots require control=true.", z.strictObject({})],
+  ["list_devices", "List signed_in_devices for all three roles and MCP computers with last_seen (UTC) and offline_seconds. Choose an online device. Commands, files and screenshots require control=true.", z.strictObject({})],
   ["get_system", "Get current CPU, memory, system disk, network rates and available GPU metrics in one request.", target],
   ["get_hardware", "Inspect CPU sensors, model, battery charge, charging state and health." + asyncHint, deferred],
   ["get_disk", "Get capacity and free space of the system drive.", target],

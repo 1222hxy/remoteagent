@@ -22,14 +22,15 @@ import (
 )
 
 type Command struct {
-	Role   string       `json:"role"`
-	Config string       `json:"config,omitempty"`
-	Action string       `json:"action"`
-	Device string       `json:"device,omitempty"`
-	Pin    string       `json:"pin,omitempty"`
-	Route  config.Route `json:"route,omitempty"`
-	Value  string       `json:"value,omitempty"`
-	Call   p.Request    `json:"call,omitempty"`
+	Role   string         `json:"role"`
+	Config string         `json:"config,omitempty"`
+	Action string         `json:"action"`
+	Device string         `json:"device,omitempty"`
+	Pin    string         `json:"pin,omitempty"`
+	Route  config.Route   `json:"route,omitempty"`
+	Routes []config.Route `json:"routes,omitempty"`
+	Value  string         `json:"value,omitempty"`
+	Call   p.Request      `json:"call,omitempty"`
 }
 
 func Claim(dir, role string) (net.Listener, error) {

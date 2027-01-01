@@ -132,6 +132,18 @@ func (m *Manager) update(name string, d *device) (*device, error) {
 
 func (m *Manager) add(ctx context.Context, q control.Command) p.Response {
 	d := config.Device{Name: q.Device, Pin: q.Pin, Routes: []config.Route{q.Route}}
+	if q.Action == "desktop-add" {
+		if !q.Route.AutoLAN || !identity.ValidID(q.Pin) || len(q.Routes) == 0 {
+			return p.Fail(p.Invalid, "invalid desktop enrollment")
+		}
+		d.Routes = append(d.Routes, q.Routes...)
+		m.mu.Lock()
+		prev := m.devices[d.Name]
+		m.mu.Unlock()
+		if prev != nil {
+			return m.modify(q)
+		}
+	}
 	var code string
 	if q.Action == "pair" {
 		fp, secret, e := identity.ParseCode(q.Value)
@@ -203,6 +215,13 @@ func (m *Manager) modify(q control.Command) p.Response {
 			return p.Fail(p.Failure, "%v", err)
 		}
 		return p.OK("已移除本地记录。要撤销授权，请在目标机执行 ra-host revoke。")
+	case "desktop-add":
+		if len(d.Routes) == 0 || !d.Routes[0].AutoLAN {
+			return p.Fail(p.Conflict, "不能覆盖手动通道")
+		}
+		keep := slices.DeleteFunc(d.Routes, func(r config.Route) bool { return r.AutoLAN || r.Kind == "workers" || r.Kind == "webapi" })
+		d.Routes = append(append([]config.Route{q.Route}, q.Routes...), keep...)
+		d.Mode = "auto"
 	case "route-set":
 		d.Routes = slices.DeleteFunc(d.Routes, func(r config.Route) bool { return r.Kind == q.Route.Kind })
 		d.Routes = append(d.Routes, q.Route)
@@ -306,7 +325,7 @@ func (m *Manager) Handle(ctx context.Context, q control.Command) p.Response {
 			return p.Fail(p.Unreachable, "%s", m.discoveryError)
 		}
 		return p.OK(m.discovered)
-	case "pair", "add":
+	case "pair", "add", "desktop-add":
 		// Leave room for separate direct and relay checks before the one
 		// request carrying the pairing code.
 		timeout, _ := time.ParseDuration(m.cfg.Routing.Timeout)

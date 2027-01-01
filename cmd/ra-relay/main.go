@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,7 +26,8 @@ const help = `ra-relay 让主控机和目标机分别主动连接同一个 HTTPS
   --cert    入口 TLS 证书链文件（PEM）。
   --key     入口 TLS 私钥文件（PEM）。
 
-必需的环境变量
+使用配对服务时设置 RA_TICKET_KEY 和 RA_AUTH_ORIGIN，接受按设备对和角色签发的中转凭据。
+传统模式使用以下环境变量
   RA_RELAY_TOKEN   客户端请求入口时使用的 Bearer 令牌。
   RA_HOST_TOKEN    双端主动连接时由目标机提供的 Bearer 令牌。
   两者必须不同，每个 32 到 4096 字节，只设置令牌本身，不带 Bearer 前缀。
@@ -71,7 +73,17 @@ func run(args []string) error {
 	if (*cert == "") != (*key == "") || (*cert == "" && host != "127.0.0.1" && host != "::1") {
 		return errors.New("非回环监听须使用 TLS，--cert 和 --key 必须同时提供")
 	}
-	handler, err := relay.NewPairs(os.Getenv("RA_RELAY_TOKEN"), os.Getenv("RA_HOST_TOKEN"))
+	var handler *relay.Pairs
+	if signing, ok := os.LookupEnv("RA_TICKET_KEY"); ok {
+		handler, err = relay.NewScopedPairs(signing)
+		if err == nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			err = handler.SyncRooms(ctx, os.Getenv("RA_AUTH_ORIGIN"))
+		}
+	} else {
+		handler, err = relay.NewPairs(os.Getenv("RA_RELAY_TOKEN"), os.Getenv("RA_HOST_TOKEN"))
+	}
 	if err != nil {
 		return err
 	}
